@@ -369,6 +369,9 @@ export async function send(text, images) {
   text = String(text == null ? "" : text).trim();
   images = (images || []).slice();
   const state = getState();
+  if (text === "@compact" || text.startsWith("@compact ")) {
+    return sendCompact(text.slice("@compact".length).trim());
+  }
   if (text === "/compact" || text.startsWith("/compact ")) {
     return sendCompact(text.slice("/compact".length).trim());
   }
@@ -410,18 +413,42 @@ export async function send(text, images) {
 
 export async function sendCompact(instruction) {
   const st = getState();
-  if (!st.current) { toast("先选中一个会话再 /compact", "err"); return false; }
+  if (!st.current) { toast("先选中一个会话再压缩", "err"); return false; }
+  if (st.compacting) { toast("压缩正在进行中", "err"); return false; }
+  const sid = st.current;
+  setState({ compacting: true });
   try {
-    const r = await api(ROUTES.compact(st.current), {
+    const r = await api(ROUTES.compact(sid), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ instruction: instruction || "" }),
     });
-    toast(r.mode === "queued" ? "压缩已排队,下一轮开始前执行" : "手动压缩已开始,稍候刷新可见摘要", "ok");
-    setTimeout(() => { if (getState().current === st.current) selectSession(st.current); }, 1500);
-    setTimeout(() => { if (getState().current === st.current) selectSession(st.current); }, 12000);
+    if (r.mode === "queued") {
+      setState({ compacting: false });
+      toast("压缩已排队,下一轮开始前执行", "ok");
+      return true;
+    }
+    toast("手动压缩已开始…", "ok");
+    const deadline = Date.now() + 180000;
+    const poll = async () => {
+      if (getState().current !== sid) { setState({ compacting: false }); return; }
+      try {
+        const data = await api(ROUTES.session(sid));
+        const msgs = data.messages || [];
+        const hasSummary = msgs.some((m) => m.role === "user" && String(m.content || "").includes("<previous-summary>"));
+        if (hasSummary || Date.now() > deadline) {
+          setState({ compacting: false });
+          await selectSession(sid);
+          toast(hasSummary ? "压缩完成,上下文已重建" : "压缩超时,请查看会话状态", hasSummary ? "ok" : "err");
+          return;
+        }
+      } catch (e) {}
+      setTimeout(poll, 2000);
+    };
+    setTimeout(poll, 1500);
     return true;
   } catch (e) {
+    setState({ compacting: false });
     toast("压缩失败:" + e.message, "err");
     return false;
   }

@@ -5,7 +5,7 @@ import htm from "htm";
 import { useStore, setState, getState, toast, toggleCtxPanel } from "../lib/store.js";
 import { ROUTES, api } from "../lib/api.js";
 import {
-  send, sendSteer, stop, loadContext, setModeTo,
+  send, sendSteer, sendCompact, stop, loadContext, setModeTo,
   pickModel, persistReasoning, thinkScale, thinkIndex, thinkingSupported,
   reasoningLabel, currentProvider,
 } from "../lib/actions.js";
@@ -32,6 +32,7 @@ export function Composer() {
   const reasoningEffort = useStore((s) => s.reasoningEffort);
   const seed = useStore((s) => s.composerSeed);
   const mode = useStore((s) => s.mode);
+  const compacting = useStore((s) => s.compacting);
 
   const [value, setValue] = useState("");
   const [images, setImages] = useState([]);
@@ -41,6 +42,7 @@ export function Composer() {
   const sendMode = useStore((s) => s.sendMode);
   const inputTip = useStore((s) => s.inputTip);
   const [fs, setFs] = useState({ open: false, q: "", hits: [], sel: 0, indexing: false, err: "" });
+  const [cmd, setCmd] = useState({ open: false, sel: 0 });
 
   const taRef = useRef(null);
   const fileRef = useRef(null);
@@ -79,8 +81,9 @@ export function Composer() {
   const doSend = async () => {
     const text = value.trim();
     const imgs = images.slice();
+    if (compacting) { toast("压缩进行中,输入暂不可用", "err"); return; }
     if (!text && imgs.length === 0) return;
-    if (text === "/compact" || text.startsWith("/compact ")) {
+    if (text === "@compact" || text.startsWith("@compact ") || text === "/compact" || text.startsWith("/compact ")) {
       setValue("");
       setImages([]);
       closeFs();
@@ -102,6 +105,11 @@ export function Composer() {
   };
 
   const onKeyDown = (e) => {
+    if (cmd.open) {
+      if (e.key === "Escape") { e.preventDefault(); setCmd({ open: false, sel: 0 }); return; }
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); cmdInsert(); return; }
+      if (e.key === "Tab") { e.preventDefault(); cmdInsert(); return; }
+    }
     if (fs.open) {
       if (e.key === "ArrowDown") { e.preventDefault(); fsMove(1); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); fsMove(-1); return; }
@@ -159,8 +167,30 @@ export function Composer() {
     const ta = taRef.current;
     if (!ta) return;
     const tok = fsTokenAt(ta.value, ta.selectionStart);
+    if (tok && "compact".startsWith(tok.query.toLowerCase()) && tok.query.length < 7) {
+      closeFs();
+      setCmd({ open: true, sel: 0 });
+      return;
+    }
+    setCmd((c) => (c.open ? { ...c, open: false } : c));
     if (tok) openFs(tok.query);
     else if (fs.open) closeFs();
+  };
+  const cmdInsert = () => {
+    const ta = taRef.current;
+    if (!ta) return;
+    const tok = fsTokenAt(ta.value, ta.selectionStart);
+    const start = tok ? tok.start : ta.selectionStart;
+    const nextValue = ta.value.slice(0, start) + "@compact " + ta.value.slice(ta.selectionStart);
+    setValue(nextValue);
+    setCmd({ open: false, sel: 0 });
+    const pos = start + "@compact ".length;
+    requestAnimationFrame(() => {
+      const el = taRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(pos, pos);
+    });
   };
   const fsDoFetch = async (query) => {
     const seq = ++fsSeq.current;
@@ -283,10 +313,23 @@ export function Composer() {
   const modeTitle = (mode === "cautious" ? "当前:谨慎模式(危险操作需审批)" : "当前:完整模式(直接执行)")
     + (current ? "" : "(对新会话生效)");
 
+  const isCmdDraft = value.trimStart().startsWith("@compact");
   return html`<div class="composer">
     <${FsPicker} open=${fs.open} q=${fs.q} hits=${fs.hits} sel=${fs.sel}
       indexing=${fs.indexing} err=${fs.err} onPick=${fsInsert}
       onHover=${(i) => setFs((s) => ({ ...s, sel: i }))} />
+    ${cmd.open ? html`<div class="fs-picker cmd-picker" id="cmd-picker">
+      <div class="fs-head">
+        <span>⚡ 命令</span>
+        <span class="fs-hint">Enter/Tab 确认 · Esc 取消</span>
+      </div>
+      <div class="fs-list">
+        <div class="fs-item sel" onMouseDown=${(e) => { e.preventDefault(); cmdInsert(); }}>
+          <div class="fs-name"><span class="cmd-chip">@compact</span> 手动压缩上下文</div>
+          <div class="fs-path">立即摘要重建;可空格后跟焦点指令 · 任务运行中则排队</div>
+        </div>
+      </div>
+    </div>` : null}
     <div class="composer-box">
       <div class="img-previews" id="img-previews" hidden=${images.length === 0}>
         ${images.map((u, i) => html`<div class="img-prev" key=${i}>
@@ -295,11 +338,13 @@ export function Composer() {
         </div>`)}
       </div>
       <textarea id="input" rows="1" ref=${taRef} value=${value}
-        placeholder=${running ? "插话一句,下一步生效…(Enter 注入)" : (inputTip || "输入任务…")}
+        disabled=${compacting}
+        class=${(compacting ? "compacting " : "") + (isCmdDraft ? "cmd-draft" : "")}
+        placeholder=${compacting ? "正在压缩上下文,请稍候…" : running ? "插话一句,下一步生效…(Enter 注入) · @compact 手动压缩" : (inputTip || "输入任务…(@compact 手动压缩)")}
         onInput=${(e) => { setValue(e.target.value); fsCheckInput(); }}
         onKeyDown=${onKeyDown}
         onPaste=${onPaste}
-        onBlur=${closeFs}></textarea>
+        onBlur=${() => { closeFs(); setCmd({ open: false, sel: 0 }); }}></textarea>
       <div class="composer-row">
         <button class="plus-btn" id="btn-plus" title="添加图片(也可直接 Ctrl+V 粘贴)"
           onClick=${() => fileRef.current && fileRef.current.click()}>
@@ -365,14 +410,14 @@ export function Composer() {
           <span id="think-badge">${thinkingSupported() ? reasoningLabel() : "思考模式"}</span>
           <span class="chev">⌄</span>
         </button>
-        <button class="send-btn" id="btn-send" style=${running && !hasDraft ? "display:none" : ""} onClick=${doSend}>
+        <button class="send-btn" id="btn-send" style=${(running && !hasDraft) || compacting ? "display:none" : ""} onClick=${doSend}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3.5 12 20 4.5 15 20.5l-3.4-6.2L3.5 12Z" />
           </svg>
           ${running ? "插话" : "发送"}
         </button>
-        <button class="stop-btn" id="btn-stop" style=${(running || childrenActive) && !(running && hasDraft) ? "display:inline-block" : "display:none"}
+        <button class="stop-btn" id="btn-stop" style=${((running || childrenActive) && !(running && hasDraft)) && !compacting ? "display:inline-block" : "display:none"}
           onClick=${stop}>停止</button>
       </div>
       <input type="file" id="file-shot" accept="image/*" multiple hidden ref=${fileRef}
@@ -407,6 +452,15 @@ export function Composer() {
           <path d="M12 17.5l4-5.2" />
           <circle cx="12" cy="17.5" r="1.4" fill="currentColor" stroke="none" />
         </svg>${speedShort}</span>` : null}
+      <button class=${"compact-btn" + (compacting ? " busy" : "")} id="btn-compact"
+        disabled=${compacting || !current}
+        title=${compacting ? "压缩进行中…" : "手动压缩上下文(/compact);任务运行中则排队到下一轮"}
+        onClick=${() => sendCompact("")}>
+        ${compacting ? html`<span class="cb-spin" aria-hidden="true"></span>压缩中…` : html`<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 9h16M4 15h16M9 4l3 5 3-5M9 20l3-5 3 5" />
+        </svg>压缩`}
+      </button>
     </div>
   </div>`;
 }

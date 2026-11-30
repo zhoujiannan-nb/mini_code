@@ -29,6 +29,7 @@ export const initialState = {
   running: false,        
   childrenActive: false, 
   sending: false,        
+  compacting: false,
   pendingTask: null,
   recentCreated: [],
   rows: [],

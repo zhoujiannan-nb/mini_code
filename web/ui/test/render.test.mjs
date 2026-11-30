@@ -570,7 +570,7 @@ test("render: 输入区 v3.4 = 占用行居中:胶囊+ ⓘ 会话统计浮层都
   assert.match(meter.textContent, /\d+%/, "占用百分比仍在");
   assert.ok(!/预估约/.test(meter.textContent), "v3.4:「预估约」字样已删");
   assert.ok(meter.querySelector("#ctx-total"), "v3.4:会话统计胶囊挪到输入卡下方一行");
-  assert.equal(document.querySelector("#btn-compact"), null, "手动压缩按钮已移除");
+  assert.ok(meter.querySelector("#btn-compact"), "手动压缩按钮常驻占用行");
   assert.equal(document.querySelector("#foot-hint"), null, "tips 行已移除");
   assert.equal(document.querySelector(".meter-pop, .meter-chip"), null, "v2 弹层/芯片整体退役");
 
@@ -1113,7 +1113,7 @@ test("render: 执行摘要的待办跟着最新一份改写走,不是刚列出�
   assert.match(panel.querySelector(".sum-files").textContent, /base\.css/, "相关文件那节不受影响");
 });
 
-test("render: /compact 走手动压缩接口,不当普通消息发送", async () => {
+test("render: @compact 高亮 + 命令提示,回车走手动压缩接口", async () => {
   const fetchMock = await resetAll();
   mountApp();
   await settle();
@@ -1121,16 +1121,47 @@ test("render: /compact 走手动压缩接口,不当普通消息发送", async ()
   await settle();
 
   const ta = document.querySelector("#input");
-  ta.value = "/compact 保留测试结论";
+  ta.value = "@comp";
+  ta.selectionStart = ta.value.length;
   ta.dispatchEvent(new window.Event("input", { bubbles: true }));
   await settle();
+  assert.ok(document.querySelector("#cmd-picker"), "@comp 弹出命令提示");
+  assert.equal(document.querySelector("#fs-picker"), null, "命令提示优先于文件夹选择器");
+
+  ta.value = "@compact 保留测试结论";
+  ta.selectionStart = ta.value.length;
+  ta.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await settle();
+  assert.ok(document.querySelector("#input").classList.contains("cmd-draft"), "@compact 草稿高亮");
+
   document.querySelector("#btn-send").click();
   await settle();
 
   const posts = fetchMock.callsTo("/api/messages");
-  assert.equal(posts.length, 0, "/compact 不进普通消息通道");
+  assert.equal(posts.length, 0, "@compact 不进普通消息通道");
   const compacts = fetchMock.calls.filter((c) => /\/compact$/.test(c.url));
   assert.equal(compacts.length, 1, "调了一次手动压缩接口");
   assert.deepEqual(JSON.parse(compacts[0].opts.body), { instruction: "保留测试结论" });
   assert.equal(document.querySelector("#input").value, "", "输入框已清空");
+});
+
+test("render: 输入框下方常驻「压缩」按钮,点击走手动压缩并禁用输入", async () => {
+  const fetchMock = await resetAll();
+  mountApp();
+  await settle();
+  document.querySelector("#sess-list .sess-item").click();
+  await settle();
+
+  const btn = document.querySelector("#btn-compact");
+  assert.ok(btn, "压缩按钮常驻在统计行");
+  assert.match(btn.textContent, /压缩/);
+  btn.click();
+  await settle();
+
+  const compacts = fetchMock.calls.filter((c) => /\/compact$/.test(c.url));
+  assert.equal(compacts.length, 1, "按钮调了手动压缩接口");
+  assert.equal(fetchMock.callsTo("/api/messages").length, 0, "不走普通消息通道");
+  assert.ok(document.querySelector("#input").disabled, "压缩中输入框禁用");
+  assert.match(document.querySelector("#btn-compact").textContent, /压缩中/, "按钮进入忙碌态");
+  assert.equal(document.querySelector("#btn-send").style.display, "none", "发送键收起");
 });
