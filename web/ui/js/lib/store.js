@@ -524,7 +524,7 @@ export function applyEvent(st, m) {
     case "error": {
       const s = finishRun(st, { text: "" });
       const rows = s.rows.concat([{ key: newKey("error"), kind: "error", text: String(m.content || "") }]);
-      return Object.assign({}, s, { rows, running: false, sending: false });
+      return Object.assign({}, s, { rows, running: false, sending: false, compacting: false });
     }
     case "status":
       if (m.status === "task_started") {
@@ -537,6 +537,10 @@ export function applyEvent(st, m) {
       }
       if (m.status === "task_done") {
         const s = finishRun(st, { text: "" });
+        if (st.compacting) {
+          const rows = s.rows.concat([{ key: newKey("status"), kind: "status", text: "✓ 压缩完成,上下文已重建" }]);
+          return Object.assign({}, s, { rows, running: false, sending: false, compacting: false });
+        }
         return Object.assign({}, s, { running: false, sending: false });
       }
       return st;

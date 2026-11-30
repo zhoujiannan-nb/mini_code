@@ -1,8 +1,8 @@
 import { ROUTES } from "./api.js";
-import { dispatch, getState, setState, toast } from "./store.js";
+import { dispatch, getState, setState, toast, update } from "./store.js";
 import {
   resyncRunning, resyncSessionWorker, loadSessions,
-  scheduleListRefresh, updateTokenUsage, rememberCacheHit,
+  scheduleListRefresh, updateTokenUsage, rememberCacheHit, loadContext,
 } from "./actions.js";
 
 let esRef = null;      
@@ -69,7 +69,19 @@ export function onEvent(m) {
         return;
       }
       if (m.status === "task_done" || m.status === "interrupted") {
-        if (mine) { stopSpeedTicker(); updateTokenUsage(); }
+        if (mine) {
+          stopSpeedTicker();
+          updateTokenUsage();
+          if (getState().compacting) {
+            setState({ compacting: false });
+            loadContext();
+            if (m.status === "task_done") {
+              toast("压缩完成,上下文已重建", "ok");
+            } else {
+              update((s) => ({ ...s, rows: s.rows.concat([{ key: "compact-interrupted", kind: "status", text: "⏹ 压缩被停止,上下文可能未重建" }]) }));
+            }
+          }
+        }
         loadSessions();
         return;
       }
@@ -77,7 +89,14 @@ export function onEvent(m) {
       return;
     case "assistant":
     case "error":
-      if (mine) { stopSpeedTicker(); updateTokenUsage(); } 
+      if (mine) {
+        stopSpeedTicker();
+        updateTokenUsage();
+        if (getState().compacting && m.kind === "error") {
+          setState({ compacting: false });
+          toast("压缩失败,请查看会话错误信息", "err");
+        }
+      }
       loadSessions();
       return;
     case "usage":
@@ -89,6 +108,9 @@ export function onEvent(m) {
       return;
     case "tool_end":
       if (mine && m.tool_name === "workers") resyncSessionWorker(state.current);
+      return;
+    case "context_usage":
+      if (mine && getState().compacting) updateTokenUsage();
       return;
     default:
       break;

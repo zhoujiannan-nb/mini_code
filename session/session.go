@@ -12,7 +12,6 @@ import (
 	"github.com/user/mini_code/agent"
 	"github.com/user/mini_code/provider"
 	"github.com/user/mini_code/tools"
-	"github.com/user/mini_code/util"
 )
 
 const (
@@ -498,7 +497,9 @@ func (s *Session) Prompt(ctx context.Context, goal string, images []string, maxT
 		})
 	}
 
-	s.maybeGenerateTitle([]provider.Message{{Role: "user", Content: goal}})
+	if !IsCompactRequestText(goal) {
+		s.maybeGenerateTitle([]provider.Message{{Role: "user", Content: goal}})
+	}
 	s.mu.Lock()
 	history := s.record.Messages
 	if n := len(s.pendingInjects); n > 0 {
@@ -557,7 +558,7 @@ func (s *Session) Prompt(ctx context.Context, goal string, images []string, maxT
 				for _, t := range texts {
 					s.manager.deliverIdle(s.ID(), t)
 				}
-			} else {
+			} else if !result.CompactedOnly {
 				s.driveGoalRound()
 			}
 		}
@@ -956,55 +957,6 @@ func (s *Session) SnapshotMessages() []provider.Message {
 	return out
 }
 
-func (s *Session) ManualCompact(ctx context.Context, instruction string) (before, after int, err error) {
-	s.mu.Lock()
-	client := s.client
-	s.mu.Unlock()
-	if client == nil {
-		return 0, 0, fmt.Errorf("会话没有可用模型")
-	}
-	cfg, pb, _, err := s.preparePromptTools()
-	if err != nil {
-		return 0, 0, err
-	}
-	defs := pb.GetFilteredDefinitions(cfg)
-	s.mu.Lock()
-	messages := append([]provider.Message(nil), s.record.Messages...)
-	s.mu.Unlock()
-	if len(messages) == 0 {
-		return 0, 0, fmt.Errorf("会话为空,无需压缩")
-	}
-	if messages[0].Role != "system" {
-		messages = append([]provider.Message{{Role: "system", Content: pb.BuildSystemPrompt(s.record.WorkDir, "")}}, messages...)
-	}
-	est := func(ms []provider.Message) int { return util.CountMessagesTokens(ms) }
-	before = est(messages)
-	if _, err := s.store.AppendEvent(s.ID(), EventCompaction, 0, map[string]any{
-		"kind": "manual", "phase": "start", "tokens": before,
-	}); err != nil {
-		slog.Error("session event append failed", "session", s.ID(), "err", err)
-	}
-	c := NewContextCompactor(client)
-	out, err := c.SummarizeAndRebuild(ctx, messages, defs, instruction)
-	if err != nil {
-		s.store.AppendEvent(s.ID(), EventCompaction, 0, map[string]any{"kind": "manual", "phase": "error", "error": err.Error()})
-		return before, before, err
-	}
-	after = est(out)
-	s.mu.Lock()
-	s.record.Messages = out
-	s.writeAhead = 0
-	s.persistLocked()
-	s.mu.Unlock()
-	s.store.AppendEvent(s.ID(), EventCompaction, 0, map[string]any{
-		"kind": "manual", "phase": "done",
-		"before_tokens": before, "after_tokens": after,
-		"before_msgs": len(messages), "after_msgs": len(out),
-	})
-	slog.Info("manual compaction done", "session", s.ID(), "before", before, "after", after)
-	return before, after, nil
-}
-
 func (m *SessionManager) RequestManualCompaction(sessionID, instruction string) error {
 	s, err := m.Get(sessionID)
 	if err != nil || s == nil {
@@ -1016,8 +968,21 @@ func (m *SessionManager) RequestManualCompaction(sessionID, instruction string) 
 		slog.Info("manual compaction queued for the next loop turn", "session", sessionID)
 		return nil
 	}
+	msgs := s.SnapshotMessages()
+	if len(msgs) == 0 {
+		return fmt.Errorf("会话为空,无需压缩")
+	}
+	if IsCompactRequest(msgs[len(msgs)-1]) {
+		return fmt.Errorf("已有压缩在排队或进行中")
+	}
+	req := BuildCompactRequest(instruction)
+	if m.hasDeliverHook() {
+		m.deliverIdle(sessionID, req.GetText())
+		return nil
+	}
+	s.QueueUserMessage(req.GetText())
 	go func() {
-		if _, _, err := s.ManualCompact(context.Background(), instruction); err != nil {
+		if _, _, err := s.Prompt(context.Background(), req.GetText(), nil, 1); err != nil {
 			slog.Warn("manual compaction failed", "session", sessionID, "err", err)
 		}
 	}()

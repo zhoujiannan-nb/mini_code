@@ -21,6 +21,7 @@ export function Chat() {
   const pending = useStore((s) => s.pending);
   const runSteps = useStore((s) => s.run.steps);
   const running = useStore((s) => s.running);
+  const compacting = useStore((s) => s.compacting);
   const current = useStore((s) => s.current);
   const jumpTick = useStore((s) => s.jumpTick);
 
@@ -69,7 +70,7 @@ export function Chat() {
   const shown = rows.length > visible ? rows.slice(rows.length - visible) : rows;
   const folded = runSteps.filter((s) => s.folded);
   const liveSteps = runSteps.filter((s) => !s.folded);
-  const empty = rows.length === 0 && !live && !pending && runSteps.length === 0;
+  const empty = rows.length === 0 && !live && !pending && runSteps.length === 0 && !compacting;
 
   return html`<div class="messages-wrap">
     <div class="messages" id="messages" ref=${boxRef} onScroll=${onScroll} onWheel=${onWheel}>
@@ -77,8 +78,8 @@ export function Chat() {
       <${MessageList} rows=${shown} />
       ${folded.length ? html`<${StepsCard} steps=${folded} />` : null}
       <${LiveSteps} steps=${liveSteps} running=${running} />
-      ${live ? html`<${LiveMessage} live=${live} />` : null}
-      ${pending && !live ? html`<${PendingMessage} />` : null}
+      ${live ? html`<${LiveMessage} live=${live} compacting=${compacting} />` : null}
+      ${pending && !live ? html`<${PendingMessage} compacting=${compacting} />` : null}
       ${empty ? html`<${Placeholder} />` : null}
     </div>
   </div>`;

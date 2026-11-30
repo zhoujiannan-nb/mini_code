@@ -94,8 +94,12 @@ func compactRules() string {
 	return ""
 }
 
+func IsCompactRequestText(text string) bool {
+	return strings.Contains(text, compactRequestMarker)
+}
+
 func IsCompactRequest(m provider.Message) bool {
-	return strings.Contains(m.GetText(), compactRequestMarker)
+	return IsCompactRequestText(m.GetText())
 }
 
 func StripCompactRequests(messages []provider.Message) []provider.Message {

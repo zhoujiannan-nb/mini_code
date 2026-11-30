@@ -428,24 +428,21 @@ export async function sendCompact(instruction) {
       toast("压缩已排队,下一轮开始前执行", "ok");
       return true;
     }
-    toast("手动压缩已开始…", "ok");
+    dispatch({ type: "userMessage", text: "@compact" + (instruction ? " " + instruction : ""), images: [] });
+    toast("压缩已开始,正在生成摘要…", "ok");
     const deadline = Date.now() + 180000;
-    const poll = async () => {
-      if (getState().current !== sid) { setState({ compacting: false }); return; }
-      try {
-        const data = await api(ROUTES.session(sid));
-        const msgs = data.messages || [];
-        const hasSummary = msgs.some((m) => m.role === "user" && String(m.content || "").includes("<previous-summary>"));
-        if (hasSummary || Date.now() > deadline) {
-          setState({ compacting: false });
-          await selectSession(sid);
-          toast(hasSummary ? "压缩完成,上下文已重建" : "压缩超时,请查看会话状态", hasSummary ? "ok" : "err");
-          return;
-        }
-      } catch (e) {}
-      setTimeout(poll, 2000);
+    const watch = () => {
+      const cur = getState();
+      if (!cur.compacting || cur.current !== sid) return;
+      if (Date.now() > deadline) {
+        setState({ compacting: false });
+        toast("压缩超时,请查看会话状态", "err");
+        selectSession(sid);
+        return;
+      }
+      setTimeout(watch, 2000);
     };
-    setTimeout(poll, 1500);
+    setTimeout(watch, 2000);
     return true;
   } catch (e) {
     setState({ compacting: false });

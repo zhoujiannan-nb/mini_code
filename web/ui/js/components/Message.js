@@ -83,15 +83,16 @@ function MessageView({ row }) {
 
 export const Message = memo(MessageView);
 
-export function LiveMessage({ live }) {
+export function LiveMessage({ live, compacting }) {
   const content = String(live.content || "");
   const reasoning = String(live.reasoning || "");
+  const ind = compacting ? (content ? "生成压缩摘要中…" : "压缩思考中…") : (content ? "生成中…" : "思考中…");
   return html`<div class="msg ai">
     <${AgentAvatar} cls="c-avatar" />
     <div class="m-card">
       <div class="m-head">
         <span class="m-tag ai">Mini Code</span>
-        <span class="live-ind"><span class="pulse"></span>${content ? "生成中…" : "思考中…"}</span>
+        <span class="live-ind"><span class="pulse"></span>${ind}</span>
       </div>
       ${reasoning ? html`<${ThinkBox} text=${reasoning} live=${true} />` : null}
       ${content ? html`<div class="m-text md" dangerouslySetInnerHTML=${{ __html: mdToHtml(content) }} />` : null}
@@ -99,7 +100,7 @@ export function LiveMessage({ live }) {
   </div>`;
 }
 
-export function PendingMessage() {
+export function PendingMessage({ compacting }) {
   const [sec, setSec] = useState(0);
   useEffect(() => {
     const t0 = Date.now();
@@ -109,7 +110,7 @@ export function PendingMessage() {
   return html`<div class="msg pending">
     <div class="m-card">
       <span class="spinner"></span>
-      <span>等待模型响应…(大上下文首次推理可能较慢)</span>
+      <span>${compacting ? "正在压缩上下文,等待摘要…(期间输入已暂停)" : "等待模型响应…(大上下文首次推理可能较慢)"}</span>
       <span class="pending-sec">${sec}s</span>
     </div>
   </div>`;

@@ -27,6 +27,7 @@ func TestSessionContextAPI(t *testing.T) {
 	}
 	id := sess.ID()
 	store := be.mgr.GetStore()
+	sess.QueueUserMessage("earlier work")
 
 	seqs := []struct {
 		typ     string

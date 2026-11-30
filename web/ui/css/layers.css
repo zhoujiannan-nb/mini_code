@@ -898,6 +898,10 @@ header .traj-chip.on .hc-ico, .chat-head .traj-chip.on .hc-ico { stroke: var(--a
   animation: cb-rot .8s linear infinite;
 }
 @keyframes cb-rot { to { transform: rotate(360deg); } }
+.compact-live {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11px; color: var(--accent-t); white-space: nowrap;
+}
 #input.compacting { opacity: .55; }
 #input.cmd-draft {
   color: var(--accent-t); font-weight: 600;

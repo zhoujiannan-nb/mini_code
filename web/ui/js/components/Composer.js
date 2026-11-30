@@ -340,7 +340,7 @@ export function Composer() {
       <textarea id="input" rows="1" ref=${taRef} value=${value}
         disabled=${compacting}
         class=${(compacting ? "compacting " : "") + (isCmdDraft ? "cmd-draft" : "")}
-        placeholder=${compacting ? "正在压缩上下文,请稍候…" : running ? "插话一句,下一步生效…(Enter 注入) · @compact 手动压缩" : (inputTip || "输入任务…(@compact 手动压缩)")}
+        placeholder=${compacting ? (running ? "正在压缩上下文(排队中),完成前输入暂不可用…" : "正在压缩上下文,请稍候…") : running ? "插话一句,下一步生效…(Enter 注入) · @compact 手动压缩" : (inputTip || "输入任务…(@compact 手动压缩)")}
         onInput=${(e) => { setValue(e.target.value); fsCheckInput(); }}
         onKeyDown=${onKeyDown}
         onPaste=${onPaste}
@@ -417,7 +417,7 @@ export function Composer() {
           </svg>
           ${running ? "插话" : "发送"}
         </button>
-        <button class="stop-btn" id="btn-stop" style=${((running || childrenActive) && !(running && hasDraft)) && !compacting ? "display:inline-block" : "display:none"}
+        <button class="stop-btn" id="btn-stop" style=${((running || childrenActive) && !(running && hasDraft)) || compacting ? "display:inline-block" : "display:none"}
           onClick=${stop}>停止</button>
       </div>
       <input type="file" id="file-shot" accept="image/*" multiple hidden ref=${fileRef}
@@ -445,6 +445,7 @@ export function Composer() {
         </div>` : null}
       </span>
       ${cap > 0 ? html`<span class="ctx-gauge" style=${"--pct:" + Math.min(100, ctxPct)}><i class="gauge-ring"></i><b>${ctxPct + "%"}</b></span>` : html`<b>${"窗口未配置"}</b>`}
+      ${compacting ? html`<span class="compact-live" title="压缩进行中,占用将在摘要完成后回落"><span class="cb-spin"></span>压缩中</span>` : null}
       ${speedShort ? html`<span class="tu-speed" title="输出速度(tok/s)">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
           stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

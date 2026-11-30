@@ -1165,3 +1165,52 @@ test("render: 输入框下方常驻「压缩」按钮,点击走手动压缩并�
   assert.match(document.querySelector("#btn-compact").textContent, /压缩中/, "按钮进入忙碌态");
   assert.equal(document.querySelector("#btn-send").style.display, "none", "发送键收起");
 });
+
+test("render: 手动压缩全过程可见 — 指令行/摘要流/占用回落,完成前不误报成功", async () => {
+  let tokenNow = 90000;
+  const fetchMock = await resetAll({
+    extra: [[/^\/api\/sessions\/[^/]+$/, (url) => {
+      const id = url.split("/").pop();
+      return jsonResponse({
+        session: sessionA({ session_id: id }),
+        messages: HISTORY.concat([
+          { role: "user", content: "压缩指令 __CTX_COMPACT_REQUEST__" },
+          { role: "user", content: "<previous-summary>\n旧摘要\n</previous-summary>" },
+        ]),
+        tokens: tokenNow,
+        context_window: 100000,
+        last_usage: null,
+      });
+    }]],
+  });
+  mountApp();
+  await settle();
+  document.querySelector("#sess-list .sess-item").click();
+  await settle();
+
+  document.querySelector("#btn-compact").click();
+  await settle();
+  assert.ok(getState().compacting, "压缩期间保持锁定");
+  assert.match(document.querySelector("#messages").textContent, /@compact/, "聊天里出现压缩指令行");
+  assert.match(document.querySelector("#messages").textContent, /正在压缩上下文/, "等待摘要的转圈卡可见");
+  assert.ok(document.querySelector("#input").disabled, "压缩期间输入禁用");
+
+  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  es.emit({ kind: "status", session_id: "s1", status: "task_started" });
+  es.emit({ kind: "content_delta", session_id: "s1", content: "## Goal\n压缩摘要正在生成" });
+  await settle();
+  assert.match(document.querySelector("#messages").textContent, /生成压缩摘要中/, "摘要以流式过程展示");
+  assert.match(document.querySelector("#messages").textContent, /压缩摘要正在生成/, "摘要内容实时可见");
+  assert.ok(getState().compacting, "历史里已有旧摘要也不能提前判完成");
+
+  tokenNow = 12000;
+  es.emit({ kind: "context_usage", session_id: "s1", tokens: 12000 });
+  es.emit({ kind: "status", session_id: "s1", status: "task_done" });
+  await settle();
+  assert.equal(getState().compacting, false, "task_done 才解锁");
+  assert.equal(getState().tokens, 12000, "占用表即时回落到压缩后");
+  assert.ok(!document.querySelector("#input").disabled, "完成后输入恢复");
+  assert.match(document.querySelector("#messages").textContent, /压缩完成/, "聊天里留下完成标记");
+  const gauge = document.querySelector(".ctx-gauge b");
+  assert.match(gauge.textContent, /12%/, "占用小环同步刷新");
+});

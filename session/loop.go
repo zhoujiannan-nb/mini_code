@@ -20,12 +20,13 @@ import (
 )
 
 type LoopResult struct {
-	Success     bool
-	Interrupted bool
-	Content     string
-	Messages    []provider.Message
-	Turns       int
-	Error       string
+	Success       bool
+	Interrupted   bool
+	CompactedOnly bool
+	Content       string
+	Messages      []provider.Message
+	Turns         int
+	Error         string
 }
 
 type AgentLoop struct {
@@ -38,6 +39,8 @@ type AgentLoop struct {
 	argAgingOn bool
 	compactionTurn bool
 	compactionBlocked bool
+	manualCompaction bool
+	compactOnly bool
 	lastCompactionTokens int
 	ctxState             *tools.ContextState
 	onToolCallStart      func(name string, params map[string]interface{})
@@ -374,7 +377,10 @@ func (l *AgentLoop) applyWorkerNotice(messages []provider.Message) []provider.Me
 }
 
 func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, history []provider.Message) (*LoopResult, error) {
-	resumeCompaction := len(history) > 0 && IsCompactRequest(history[len(history)-1])
+	resumeFromHistory := len(history) > 0 && IsCompactRequest(history[len(history)-1])
+	manualCompaction := IsCompactRequestText(userMessage)
+	resumeCompaction := resumeFromHistory || manualCompaction
+	compactOnly := manualCompaction
 
 	userMsg := l.buildUserMessage(userMessage)
 	var messages []provider.Message
@@ -383,7 +389,7 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 		if len(history) == 0 || history[0].Role != "system" {
 			messages = append([]provider.Message{{Role: "system", Content: systemPrompt}}, messages...)
 		}
-		if !resumeCompaction && (len(messages) == 0 || !historyEndsWithUserMsg(messages, userMsg)) {
+		if !resumeFromHistory && (len(messages) == 0 || !historyEndsWithUserMsg(messages, userMsg)) {
 			messages = append(messages, userMsg)
 		}
 	} else {
@@ -397,7 +403,9 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 
 	if resumeCompaction {
 		l.compactionTurn = true
-		slog.Info("resuming in-flight compaction turn", "messages", len(messages))
+		l.manualCompaction = manualCompaction
+		l.compactOnly = compactOnly
+		slog.Info("resuming in-flight compaction turn", "messages", len(messages), "manual", manualCompaction)
 	} else {
 		messages = StripCompactRequests(messages)
 		messages = l.applyWorkerNotice(messages)
@@ -424,6 +432,11 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 
 		tokens := l.calibratedCount(messages)
 		if l.compactionTurn {
+			if l.manualCompaction {
+				l.emitEvent(EventCompaction, turn, map[string]any{
+					"kind": "manual", "phase": "start", "tokens": tokens,
+				})
+			}
 		} else if !l.compactionBlocked {
 			need, instruction := false, ""
 			if l.ctxState != nil {
@@ -439,8 +452,12 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 				}
 			}
 			if need {
+				kind := "auto"
+				if instruction != "" {
+					kind = "manual"
+				}
 				l.emitEvent(EventCompaction, turn, map[string]any{
-					"kind": "auto", "phase": "start", "tokens": tokens,
+					"kind": kind, "phase": "start", "tokens": tokens,
 					"agent_instruction": instruction != "",
 				})
 				messages = append(messages, BuildCompactRequest(instruction))
@@ -547,6 +564,10 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 		l.compactionTurn = false
 
 		if wasCompactionTurn {
+			kind := "auto"
+			if l.manualCompaction {
+				kind = "manual"
+			}
 			summary := ExtractSummary(resp.Content, resp.ReasoningContent)
 			est := l.countMessages
 			overhead := RebuildOverhead(messages, summary, l.toolDefinitions, est)
@@ -557,7 +578,15 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 					"turn", turn, "dropped_tool_calls", len(resp.ToolCalls), "content_chars", len(resp.Content))
 				messages = StripCompactRequests(messages)
 				l.compactionBlocked = true
+				l.emitEvent(EventCompaction, turn, map[string]any{
+					"kind": kind, "phase": "error", "error": "模型未返回可用摘要",
+				})
 				l.persistTurn(turn, messages)
+				if l.manualCompaction {
+					l.manualCompaction = false
+					l.emitTaskEnd("failed", turn, "压缩失败:模型未返回可用摘要")
+					return &LoopResult{Success: false, Messages: messages, Turns: turn, Error: "压缩失败:模型未返回可用摘要"}, nil
+				}
 				continue
 			}
 			after := l.countMessages(newMsgs)
@@ -568,7 +597,7 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 			}
 			l.lastCompactionTokens = after
 			l.emitEvent(EventCompaction, turn, map[string]any{
-				"kind": "auto", "phase": "done",
+				"kind": kind, "phase": "done",
 				"before_tokens": tokens, "after_tokens": after,
 				"before_msgs": len(messages), "after_msgs": len(newMsgs),
 				"summary_chars": len(summary),
@@ -581,6 +610,13 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 				l.onContextUsage(after)
 			}
 			l.persistTurn(turn, messages)
+			if l.manualCompaction {
+				l.manualCompaction = false
+				compactOnly := l.compactOnly
+				l.compactOnly = false
+				l.emitTaskEnd("completed", turn, "")
+				return &LoopResult{Success: true, CompactedOnly: compactOnly, Messages: messages, Turns: turn}, nil
+			}
 			continue
 		}
 

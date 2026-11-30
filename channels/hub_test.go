@@ -355,6 +355,82 @@ drain:
 	}
 }
 
+func TestHubManualCompactionStreamsSummaryAndUsage(t *testing.T) {
+	env := newTestEnv(t, func(n int64, _ []byte) (string, *mockToolCall) {
+		if n == 1 {
+			return strings.Repeat("long history detail ", 200), nil
+		}
+		time.Sleep(250 * time.Millisecond)
+		return "## Goal\nmanual checkpoint", nil
+	})
+
+	out := env.hub.Subscribe("manual-compact")
+	defer env.hub.Unsubscribe("manual-compact")
+
+	bootstrap := NewUserMessage("test", strings.Repeat("bootstrap context ", 100))
+	_, id, err := env.hub.RunOnce(context.Background(), bootstrap)
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	bootstrapTask := bootstrap.ID
+
+	sess, err := env.mgr.Get(id)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	before := sess.CalibratedTokenCount()
+	for i := 0; i < 400 && env.hub.ActiveTask(id); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := env.mgr.RequestManualCompaction(id, ""); err != nil {
+		t.Fatalf("RequestManualCompaction: %v", err)
+	}
+
+	var sawSummary, sawUsageDrop, sawDone, sawAssistant bool
+	var assistantContent string
+	var compactTask string
+	deadline := time.After(15 * time.Second)
+	for !sawDone {
+		select {
+		case m := <-out:
+			if m.SessionID != id {
+				continue
+			}
+			if m.Kind == KindStatus && m.Status == StatusTaskStarted && m.TaskID != bootstrapTask {
+				compactTask = m.TaskID
+			}
+			if compactTask == "" {
+				continue
+			}
+			if m.TaskID != "" && m.TaskID != compactTask {
+				continue
+			}
+			switch {
+			case m.Kind == KindContent && strings.Contains(m.Content, "manual checkpoint"):
+				sawSummary = true
+			case m.Kind == KindContextUsage && m.Tokens > 0 && m.Tokens < before:
+				sawUsageDrop = true
+			case m.Kind == KindAssistant:
+				sawAssistant = true
+				assistantContent = m.Content
+			case m.Kind == KindStatus && m.Status == StatusTaskDone:
+				sawDone = true
+			}
+		case <-deadline:
+			t.Fatal("manual compaction task did not finish")
+		}
+	}
+	if !sawSummary {
+		t.Fatalf("manual compaction must stream the summary like a passive compaction; assistant=%q", assistantContent)
+	}
+	if !sawUsageDrop {
+		t.Fatal("manual compaction must push the shrunk context usage")
+	}
+	if sawAssistant && strings.TrimSpace(assistantContent) == "" {
+		t.Fatal("a compaction-only task must not emit an empty assistant bubble")
+	}
+}
+
 func TestHubActiveTaskAndCancel(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)

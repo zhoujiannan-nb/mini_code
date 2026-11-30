@@ -519,10 +519,12 @@ func (h *Hub) process(m Message) {
 	}
 
 	slog.Info("task finished", "task", taskID, "session", sess.ID())
-	am := NewAssistantMessage(taskID, sess.ID(), m.Channel, content)
-	am.SessionKey = sess.ChannelKey()
-	am.Reasoning = reasoning
-	h.emit(am)
+	if strings.TrimSpace(content) != "" || !session.IsCompactRequestText(m.Content) {
+		am := NewAssistantMessage(taskID, sess.ID(), m.Channel, content)
+		am.SessionKey = sess.ChannelKey()
+		am.Reasoning = reasoning
+		h.emit(am)
+	}
 	h.emit(NewStatusMessage(taskID, sess.ID(), m.Channel, StatusTaskDone, sess.ChannelKey()))
 }
 

@@ -393,7 +393,11 @@ func (s *server) handleManualCompact(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	running := s.be.Mgr().TaskRunning(id)
 	if err := s.be.Mgr().RequestManualCompaction(id, strings.TrimSpace(req.Instruction)); err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+		if strings.Contains(err.Error(), "not found") {
+			writeErr(w, http.StatusNotFound, err.Error())
+		} else {
+			writeErr(w, http.StatusConflict, err.Error())
+		}
 		return
 	}
 	mode := "started"
