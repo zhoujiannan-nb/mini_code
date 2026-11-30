@@ -12,6 +12,7 @@ import (
 	"github.com/user/mini_code/agent"
 	"github.com/user/mini_code/provider"
 	"github.com/user/mini_code/tools"
+	"github.com/user/mini_code/util"
 )
 
 const (
@@ -953,6 +954,74 @@ func (s *Session) SnapshotMessages() []provider.Message {
 	out := make([]provider.Message, len(s.record.Messages))
 	copy(out, s.record.Messages)
 	return out
+}
+
+func (s *Session) ManualCompact(ctx context.Context, instruction string) (before, after int, err error) {
+	s.mu.Lock()
+	client := s.client
+	s.mu.Unlock()
+	if client == nil {
+		return 0, 0, fmt.Errorf("会话没有可用模型")
+	}
+	cfg, pb, _, err := s.preparePromptTools()
+	if err != nil {
+		return 0, 0, err
+	}
+	defs := pb.GetFilteredDefinitions(cfg)
+	s.mu.Lock()
+	messages := append([]provider.Message(nil), s.record.Messages...)
+	s.mu.Unlock()
+	if len(messages) == 0 {
+		return 0, 0, fmt.Errorf("会话为空,无需压缩")
+	}
+	if messages[0].Role != "system" {
+		messages = append([]provider.Message{{Role: "system", Content: pb.BuildSystemPrompt(s.record.WorkDir, "")}}, messages...)
+	}
+	est := func(ms []provider.Message) int { return util.CountMessagesTokens(ms) }
+	before = est(messages)
+	if _, err := s.store.AppendEvent(s.ID(), EventCompaction, 0, map[string]any{
+		"kind": "manual", "phase": "start", "tokens": before,
+	}); err != nil {
+		slog.Error("session event append failed", "session", s.ID(), "err", err)
+	}
+	c := NewContextCompactor(client)
+	out, err := c.SummarizeAndRebuild(ctx, messages, defs, instruction)
+	if err != nil {
+		s.store.AppendEvent(s.ID(), EventCompaction, 0, map[string]any{"kind": "manual", "phase": "error", "error": err.Error()})
+		return before, before, err
+	}
+	after = est(out)
+	s.mu.Lock()
+	s.record.Messages = out
+	s.writeAhead = 0
+	s.persistLocked()
+	s.mu.Unlock()
+	s.store.AppendEvent(s.ID(), EventCompaction, 0, map[string]any{
+		"kind": "manual", "phase": "done",
+		"before_tokens": before, "after_tokens": after,
+		"before_msgs": len(messages), "after_msgs": len(out),
+	})
+	slog.Info("manual compaction done", "session", s.ID(), "before", before, "after", after)
+	return before, after, nil
+}
+
+func (m *SessionManager) RequestManualCompaction(sessionID, instruction string) error {
+	s, err := m.Get(sessionID)
+	if err != nil || s == nil {
+		return fmt.Errorf("session not found: %s", sessionID)
+	}
+	if m.TaskRunning(sessionID) {
+		req := BuildCompactRequest(instruction)
+		s.QueueUserMessage(req.GetText())
+		slog.Info("manual compaction queued for the next loop turn", "session", sessionID)
+		return nil
+	}
+	go func() {
+		if _, _, err := s.ManualCompact(context.Background(), instruction); err != nil {
+			slog.Warn("manual compaction failed", "session", sessionID, "err", err)
+		}
+	}()
+	return nil
 }
 
 func (m *SessionManager) CopyMessages(sessionID string) []provider.Message {

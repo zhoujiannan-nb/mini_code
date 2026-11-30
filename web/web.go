@@ -97,6 +97,7 @@ func NewServer(be Backend) http.Handler {
 	mux.HandleFunc("GET /api/sessions/{id}/events", s.handleSessionEvents)
 	mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
 	mux.HandleFunc("GET /api/sessions/{id}/context", s.handleSessionContext)
+	mux.HandleFunc("POST /api/sessions/{id}/compact", s.handleManualCompact)
 	mux.HandleFunc("GET /api/sessions/{id}/context/detail", s.handleSessionContextDetail)
 	mux.HandleFunc("GET /api/sessions/{id}/trajectory", s.handleSessionTrajectory)
 	mux.HandleFunc("POST /api/sessions/{id}/mode", s.handleSetMode)
@@ -382,6 +383,24 @@ func (s *server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		"jobs":    jobs,
 		"running": running,
 	})
+}
+
+func (s *server) handleManualCompact(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Instruction string `json:"instruction"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	running := s.be.Mgr().TaskRunning(id)
+	if err := s.be.Mgr().RequestManualCompaction(id, strings.TrimSpace(req.Instruction)); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	mode := "started"
+	if running {
+		mode = "queued"
+	}
+	writeJSON(w, http.StatusAccepted, map[string]interface{}{"session_id": id, "mode": mode})
 }
 
 func (s *server) handleGetGoal(w http.ResponseWriter, r *http.Request) {

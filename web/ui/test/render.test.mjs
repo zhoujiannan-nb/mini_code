@@ -94,6 +94,7 @@ function routesFor({ sessions, messages, events, extra } = {}) {
     })],
     [/^\/api\/sessions\?/, () => jsonResponse(list)],
     [/^\/api\/sessions\/[^/]+\/children$/, () => jsonResponse([])],
+    [/^\/api\/sessions\/[^/]+\/compact$/, () => jsonResponse({ mode: "started" }, 202, "Accepted")],
     [/^\/api\/sessions\/[^/]+\/jobs$/, () => jsonResponse({ jobs: [] })],
     [/^\/api\/sessions\/[^/]+\/jobs\/output/, () => jsonResponse({ output: "" })],
     [/^\/api\/sessions\/[^/]+\/events/, () => jsonResponse(events || { active: false, events: [] })],
@@ -1110,4 +1111,26 @@ test("render: 执行摘要的待办跟着最新一份改写走,不是刚列出�
   assert.ok(panel, "摘要抽屉画出来了");
   assert.match(panel.querySelector(".todo-card .td-n").textContent, /2\/2/, "抽屉里的进度跟着最新清单走");
   assert.match(panel.querySelector(".sum-files").textContent, /base\.css/, "相关文件那节不受影响");
+});
+
+test("render: /compact 走手动压缩接口,不当普通消息发送", async () => {
+  const fetchMock = await resetAll();
+  mountApp();
+  await settle();
+  document.querySelector("#sess-list .sess-item").click();
+  await settle();
+
+  const ta = document.querySelector("#input");
+  ta.value = "/compact 保留测试结论";
+  ta.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await settle();
+  document.querySelector("#btn-send").click();
+  await settle();
+
+  const posts = fetchMock.callsTo("/api/messages");
+  assert.equal(posts.length, 0, "/compact 不进普通消息通道");
+  const compacts = fetchMock.calls.filter((c) => /\/compact$/.test(c.url));
+  assert.equal(compacts.length, 1, "调了一次手动压缩接口");
+  assert.deepEqual(JSON.parse(compacts[0].opts.body), { instruction: "保留测试结论" });
+  assert.equal(document.querySelector("#input").value, "", "输入框已清空");
 });

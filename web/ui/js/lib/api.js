@@ -55,6 +55,7 @@ export const ROUTES = Object.freeze({
   model: (id) => "/api/sessions/" + encodeURIComponent(id) + "/model",
   reasoning: (id) => "/api/sessions/" + encodeURIComponent(id) + "/reasoning",
   context: (id) => "/api/sessions/" + encodeURIComponent(id) + "/context",
+  compact: (id) => "/api/sessions/" + encodeURIComponent(id) + "/compact",
   trajectory: (id, opts) => {
     let q = "/api/sessions/" + encodeURIComponent(id) + "/trajectory";
     const o = opts || {};

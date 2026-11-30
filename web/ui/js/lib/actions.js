@@ -369,6 +369,9 @@ export async function send(text, images) {
   text = String(text == null ? "" : text).trim();
   images = (images || []).slice();
   const state = getState();
+  if (text === "/compact" || text.startsWith("/compact ")) {
+    return sendCompact(text.slice("/compact".length).trim());
+  }
   if ((!text && images.length === 0) || state.running) return false;
   const st = state;
   dispatch({ type: "userMessage", text, images });
@@ -401,6 +404,25 @@ export async function send(text, images) {
   } catch (e) {
     update((s) => ({ ...s, rows: s.rows.concat([{ key: "err-send-" + Date.now(), kind: "error", text: "发送失败:" + e.message }]) }));
     setState({ sending: false, running: false, pending: null });
+    return false;
+  }
+}
+
+export async function sendCompact(instruction) {
+  const st = getState();
+  if (!st.current) { toast("先选中一个会话再 /compact", "err"); return false; }
+  try {
+    const r = await api(ROUTES.compact(st.current), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instruction: instruction || "" }),
+    });
+    toast(r.mode === "queued" ? "压缩已排队,下一轮开始前执行" : "手动压缩已开始,稍候刷新可见摘要", "ok");
+    setTimeout(() => { if (getState().current === st.current) selectSession(st.current); }, 1500);
+    setTimeout(() => { if (getState().current === st.current) selectSession(st.current); }, 12000);
+    return true;
+  } catch (e) {
+    toast("压缩失败:" + e.message, "err");
     return false;
   }
 }

@@ -80,6 +80,13 @@ export function Composer() {
     const text = value.trim();
     const imgs = images.slice();
     if (!text && imgs.length === 0) return;
+    if (text === "/compact" || text.startsWith("/compact ")) {
+      setValue("");
+      setImages([]);
+      closeFs();
+      await send(text, []);
+      return;
+    }
     if (running) {
       if (!text) return;
       if (imgs.length) { toast("插话不能带图片,请等任务结束后再发", "err"); return; }

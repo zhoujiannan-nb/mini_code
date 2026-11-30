@@ -143,8 +143,8 @@ func TestSessionContextAPI(t *testing.T) {
 		t.Fatalf("POST compact: %v", err)
 	}
 	rp.Body.Close()
-	if rp.StatusCode == http.StatusOK || rp.StatusCode == http.StatusCreated {
-		t.Fatalf("POST /compact status = %d, want 404/405 (route removed)", rp.StatusCode)
+	if rp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST /compact status = %d, want 202", rp.StatusCode)
 	}
 }
 
