@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -225,5 +226,113 @@ func TestSetModel(t *testing.T) {
 	}
 	if rec.ModelKey != "" {
 		t.Errorf("model_key after reset = %q, want empty", rec.ModelKey)
+	}
+}
+
+func TestMigrateMessageBlob(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "agent.db")
+	store, err := NewSessionStore(dbPath)
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	rec := NewSessionRecord("legacy", "build", "", "")
+	msgs := []provider.Message{{Role: "user", Content: "old work"}, {Role: "assistant", Content: "old answer"}}
+	blob, _ := json.Marshal(msgs)
+	if _, err := store.db.Execute(
+		`INSERT INTO sessions (session_id, title, agent_role, work_dir, status, mode, model_key, channel_key, worker_id, messages, metadata, created_at, updated_at)
+		 VALUES (?, 'legacy', 'build', '', 'idle', '', '', 'chan-legacy', '', ?, '{}', '2024-01-01T00:00:00Z', '2024-01-01T00:00:00Z')`,
+		rec.SessionID, string(blob)); err != nil {
+		t.Fatalf("insert legacy row: %v", err)
+	}
+	store.Close()
+
+	store, err = NewSessionStore(dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	got, err := store.Get(rec.SessionID)
+	if err != nil || got == nil {
+		t.Fatalf("get: %v", err)
+	}
+	if len(got.Messages) != 2 || got.Messages[0].GetText() != "old work" || got.Messages[1].GetText() != "old answer" {
+		t.Fatalf("migrated messages = %+v, want the legacy pair", got.Messages)
+	}
+	row, err := store.db.FetchOne("SELECT messages, message_count FROM sessions WHERE session_id = ?", rec.SessionID)
+	if err != nil || row == nil {
+		t.Fatalf("fetch row: %v", err)
+	}
+	if raw, _ := row["messages"].(string); raw != "[]" {
+		t.Errorf("blob after migration = %q, want []", raw)
+	}
+	sums, err := store.ListSessionSummaries(10, 0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(sums) != 1 || sums[0].MessageCount != 2 {
+		t.Errorf("summary = %+v, want message_count 2", sums)
+	}
+
+	byChan, err := store.GetByChannelKey("chan-legacy")
+	if err != nil || byChan == nil {
+		t.Fatalf("get by channel: %v", err)
+	}
+	if len(byChan.Messages) != 2 || byChan.Messages[1].GetText() != "old answer" {
+		t.Fatalf("channel messages = %+v, want the per-row history", byChan.Messages)
+	}
+}
+
+func TestGetByChannelKeyUsesPerMessageRows(t *testing.T) {
+	store, err := NewSessionStore(filepath.Join(t.TempDir(), "agent.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	rec := NewSessionRecord("chan", "build", "", "")
+	rec.Messages = []provider.Message{{Role: "user", Content: "first"}}
+	if err := store.Create(rec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := store.SetChannelKey(rec.SessionID, "chan-x"); err != nil {
+		t.Fatalf("set channel: %v", err)
+	}
+	if err := store.AppendMessages(rec.SessionID, []provider.Message{{Role: "assistant", Content: "second"}}, 2); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+
+	got, err := store.GetByChannelKey("chan-x")
+	if err != nil || got == nil {
+		t.Fatalf("get by channel: %v", err)
+	}
+	if len(got.Messages) != 2 || got.Messages[1].GetText() != "second" {
+		t.Fatalf("channel messages = %+v, want both per-row messages", got.Messages)
+	}
+}
+
+func TestListCountFallbackUsesPerMessageRows(t *testing.T) {
+	store, err := NewSessionStore(filepath.Join(t.TempDir(), "agent.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	rec := NewSessionRecord("fallback", "build", "", "")
+	if err := store.Create(rec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := store.AppendMessages(rec.SessionID, []provider.Message{{Role: "user", Content: "x"}, {Role: "assistant", Content: "y"}}, 2); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if _, err := store.db.Execute("UPDATE sessions SET message_count = 0 WHERE session_id = ?", rec.SessionID); err != nil {
+		t.Fatalf("zero count: %v", err)
+	}
+	sums, err := store.ListSessionSummaries(10, 0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(sums) != 1 || sums[0].MessageCount != 2 {
+		t.Fatalf("summary = %+v, want fallback count 2 from session_message", sums)
 	}
 }

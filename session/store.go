@@ -162,8 +162,55 @@ func (s *SessionStore) initDB() {
 	s.migrateModelKey()
 	s.migrateMessageCount()
 	s.initMessages()
+	s.migrateMessageBlob()
 	s.initEvents()
 	s.initWorkers()
+}
+
+func (s *SessionStore) migrateMessageBlob() {
+	rows, err := s.db.FetchAll(`SELECT session_id, messages FROM sessions
+		WHERE COALESCE(messages, '') NOT IN ('', '[]')
+		AND session_id NOT IN (SELECT DISTINCT session_id FROM session_message)`)
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	now := time.Now().Format(time.RFC3339Nano)
+	migrated := 0
+	for _, row := range rows {
+		id := asString(row["session_id"])
+		raw := asString(row["messages"])
+		var msgs []provider.Message
+		if err := json.Unmarshal([]byte(raw), &msgs); err != nil || len(msgs) == 0 {
+			continue
+		}
+		err := s.db.ExecTx(func(tx *sql.Tx) error {
+			for i, m := range msgs {
+				payload, err := json.Marshal(m)
+				if err != nil {
+					return err
+				}
+				if _, err := tx.Exec(
+					"INSERT INTO session_message(session_id, seq, payload, created_at) VALUES (?, ?, ?, ?)",
+					id, i+1, string(payload), now); err != nil {
+					return err
+				}
+			}
+			_, err := tx.Exec("UPDATE sessions SET message_count = ? WHERE session_id = ?", len(msgs), id)
+			return err
+		})
+		if err != nil {
+			slog.Warn("message blob backfill failed", "session", id, "err", err)
+			continue
+		}
+		migrated++
+	}
+	if _, err := s.db.Execute(`UPDATE sessions SET messages = '[]'
+		WHERE session_id IN (SELECT DISTINCT session_id FROM session_message)`); err != nil {
+		slog.Warn("message blob cleanup failed", "err", err)
+	}
+	if migrated > 0 {
+		slog.Info("backfilled legacy message blobs into per-message rows", "sessions", migrated)
+	}
 }
 
 func (s *SessionStore) initMessages() {
@@ -259,7 +306,7 @@ func sessionListQuery(bucket string) string {
 	        COALESCE(worker_id, '') AS worker_id,
 	        created_at, updated_at,
 	        CASE WHEN COALESCE(message_count, 0) > 0 THEN message_count
-	             ELSE COALESCE(json_array_length(messages), 0) END AS message_count,
+	             ELSE (SELECT COUNT(*) FROM session_message WHERE session_message.session_id = sessions.session_id) END AS message_count,
 	        COALESCE(json_extract(metadata, '$.usage_total.prompt'), 0) AS total_prompt,
 	        COALESCE(json_extract(metadata, '$.usage_total.completion'), 0) AS total_completion
 	 FROM sessions
@@ -296,7 +343,7 @@ func (s *SessionStore) ListChildren(parentID string) ([]SessionSummary, error) {
 		`SELECT session_id, parent_id, title, agent_role, work_dir, status, mode, model_key, channel_key,
 		        created_at, updated_at,
 		        CASE WHEN COALESCE(message_count, 0) > 0 THEN message_count
-	             ELSE COALESCE(json_array_length(messages), 0) END AS message_count,
+	             ELSE (SELECT COUNT(*) FROM session_message WHERE session_message.session_id = sessions.session_id) END AS message_count,
 		        COALESCE(json_extract(metadata, '$.usage_total.prompt'), 0) AS total_prompt,
 		        COALESCE(json_extract(metadata, '$.usage_total.completion'), 0) AS total_completion
 		 FROM sessions
@@ -418,15 +465,18 @@ func (s *SessionStore) Create(record *SessionRecord) error {
 	now := time.Now().Format(time.RFC3339)
 	record.CreatedAt = now
 	record.UpdatedAt = now
-	msgsJSON, _ := json.Marshal(record.Messages)
 	metaJSON, _ := json.Marshal(record.Metadata)
-	_, err := s.db.Execute(
-		`INSERT INTO sessions (session_id, parent_id, title, agent_role, work_dir, status, mode, model_key, channel_key, worker_id, messages, metadata, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		record.SessionID, record.ParentID, record.Title, record.AgentRole, record.WorkDir,
-		record.Status, record.Mode, record.ModelKey, record.ChannelKey, record.WorkerID, string(msgsJSON), string(metaJSON), record.CreatedAt, record.UpdatedAt,
-	)
-	return err
+	return s.db.ExecTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(
+			`INSERT INTO sessions (session_id, parent_id, title, agent_role, work_dir, status, mode, model_key, channel_key, worker_id, messages, metadata, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)`,
+			record.SessionID, record.ParentID, record.Title, record.AgentRole, record.WorkDir,
+			record.Status, record.Mode, record.ModelKey, record.ChannelKey, record.WorkerID, string(metaJSON), record.CreatedAt, record.UpdatedAt,
+		); err != nil {
+			return err
+		}
+		return s.replaceMessagesTx(tx, record.SessionID, record.Messages)
+	})
 }
 
 func (s *SessionStore) Get(sessionID string) (*SessionRecord, error) {
@@ -438,11 +488,11 @@ func (s *SessionStore) Get(sessionID string) (*SessionRecord, error) {
 	if err != nil || rec == nil {
 		return rec, err
 	}
-	if msgs, err := s.loadMessages(sessionID); err != nil {
+	msgs, err := s.loadMessages(sessionID)
+	if err != nil {
 		return nil, err
-	} else if len(msgs) > 0 {
-		rec.Messages = msgs
 	}
+	rec.Messages = msgs
 	return rec, nil
 }
 
@@ -519,14 +569,13 @@ func (s *SessionStore) AppendMessages(sessionID string, msgs []provider.Message,
 
 func (s *SessionStore) Update(record *SessionRecord) error {
 	record.UpdatedAt = time.Now().Format(time.RFC3339)
-	msgsJSON, _ := json.Marshal(record.Messages)
 	metaJSON, _ := json.Marshal(record.Metadata)
 	return s.db.ExecTx(func(tx *sql.Tx) error {
 		_, err := tx.Exec(
-			`UPDATE sessions SET parent_id=?, title=?, agent_role=?, work_dir=?, status=?, mode=?, model_key=?, channel_key=?, worker_id=?, messages=?, message_count=?, metadata=?, updated_at=?
+			`UPDATE sessions SET parent_id=?, title=?, agent_role=?, work_dir=?, status=?, mode=?, model_key=?, channel_key=?, worker_id=?, messages='[]', message_count=?, metadata=?, updated_at=?
 			 WHERE session_id=?`,
 			record.ParentID, record.Title, record.AgentRole, record.WorkDir, record.Status, record.Mode, record.ModelKey, record.ChannelKey, record.WorkerID,
-			string(msgsJSON), len(record.Messages), string(metaJSON), record.UpdatedAt, record.SessionID,
+			len(record.Messages), string(metaJSON), record.UpdatedAt, record.SessionID,
 		)
 		if err != nil {
 			return err
@@ -543,7 +592,16 @@ func (s *SessionStore) GetByChannelKey(key string) (*SessionRecord, error) {
 	if err != nil || row == nil {
 		return nil, err
 	}
-	return s.rowToRecord(row)
+	rec, err := s.rowToRecord(row)
+	if err != nil || rec == nil {
+		return rec, err
+	}
+	msgs, err := s.loadMessages(rec.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	rec.Messages = msgs
+	return rec, nil
 }
 
 func (s *SessionStore) SetChannelKey(sessionID, key string) error {
@@ -643,15 +701,10 @@ func (s *SessionStore) rowToRecord(row map[string]interface{}) (*SessionRecord, 
 		CreatedAt:   fmt.Sprint(row["created_at"]),
 		UpdatedAt:  fmt.Sprint(row["updated_at"]),
 	}
-	if msgsStr, ok := row["messages"].(string); ok && msgsStr != "" {
-		json.Unmarshal([]byte(msgsStr), &r.Messages)
-	}
 	if metaStr, ok := row["metadata"].(string); ok && metaStr != "" {
 		json.Unmarshal([]byte(metaStr), &r.Metadata)
 	}
-	if r.Messages == nil {
-		r.Messages = []provider.Message{}
-	}
+	r.Messages = []provider.Message{}
 	if r.Metadata == nil {
 		r.Metadata = map[string]interface{}{}
 	}
