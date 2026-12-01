@@ -112,6 +112,7 @@ export function syncRunning() {
   if (!s) return;
   setState({ childrenActive: !!s.children_active, running: !!s.active });
   if (!s.active && !state.sending && !state.live && state.pending) setState({ pending: null });
+  if (s.active && !state.pending && !state.live) setState({ pending: { startedAt: Date.now() } });
 }
 
 export function resetToNew() {
@@ -128,8 +129,18 @@ export async function selectSession(id) {
     const s = data.session;
     let rows = historyRows(data.messages);
     const st = getState();
+    let pending = null;
     if (s.active) {
       rows = rows.concat([{ key: "status-active", kind: "status", text: "⏳ 任务正在执行中 — 刷新前的已完成输出已回显,后续输出将实时显示" }]);
+      pending = { startedAt: Date.now() };
+      try {
+        const ev = await api(ROUTES.sessionEvents(id, true));
+        const list = (ev && ev.events) || [];
+        if (list.length) {
+          const t = Date.parse(String(list[list.length - 1].created_at || "").replace(/(\.\d{3})\d+/, "$1"));
+          if (isFinite(t) && t > 0 && t <= Date.now()) pending = { startedAt: t };
+        }
+      } catch (e) {}
     }
     setState({
       workDir: s.work_dir || "",
@@ -140,7 +151,7 @@ export async function selectSession(id) {
       rows,
       run: { steps: [] },
       live: null,
-      pending: null,
+      pending,
       mode: s.mode === "cautious" ? "cautious" : "full",
       model: s.model || st.defaultModel || "",
       thinking: s.thinking || "",

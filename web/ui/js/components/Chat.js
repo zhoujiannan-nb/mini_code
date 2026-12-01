@@ -70,6 +70,8 @@ export function Chat() {
   const shown = rows.length > visible ? rows.slice(rows.length - visible) : rows;
   const folded = runSteps.filter((s) => s.folded);
   const liveSteps = runSteps.filter((s) => !s.folded);
+  const toolActive = runSteps.some((s) => s.kind !== "think" && (s.phase === "run" || s.phase === "prep"));
+  const showWait = running && !live && !toolActive;
   const empty = rows.length === 0 && !live && !pending && runSteps.length === 0 && !compacting;
 
   return html`<div class="messages-wrap">
@@ -79,7 +81,7 @@ export function Chat() {
       ${folded.length ? html`<${StepsCard} steps=${folded} />` : null}
       <${LiveSteps} steps=${liveSteps} running=${running} />
       ${live ? html`<${LiveMessage} live=${live} compacting=${compacting} />` : null}
-      ${pending && !live ? html`<${PendingMessage} compacting=${compacting} />` : null}
+      ${showWait ? html`<${PendingMessage} compacting=${compacting} startedAt=${(pending && pending.startedAt) || 0} />` : null}
       ${empty ? html`<${Placeholder} />` : null}
     </div>
   </div>`;

@@ -1214,3 +1214,27 @@ test("render: 手动压缩全过程可见 — 指令行/摘要流/占用回落,�
   const gauge = document.querySelector(".ctx-gauge b");
   assert.match(gauge.textContent, /12%/, "占用小环同步刷新");
 });
+
+test("render: 刷新进入运行中会话,无流式输出时等待卡可见(prefill 提示)", async () => {
+  await resetAll({
+    sessions: [sessionA({ active: true, status: "running" })],
+    events: { active: true, events: [
+      { seq: 1, type: "turn/start", turn: 1, payload: {}, created_at: new Date(Date.now() - 12000).toISOString() },
+    ] },
+  });
+  mountApp();
+  await settle();
+  document.querySelector("#sess-list .sess-item").click();
+  await settle();
+
+  const card = document.querySelector(".msg.pending");
+  assert.ok(card, "运行中且无流式输出时等待卡必须可见");
+  assert.match(card.textContent, /服务端解析上下文中/, "长等待给出 prefill 提示");
+  const sec = parseInt(card.querySelector(".pending-sec").textContent, 10);
+  assert.ok(sec >= 10, "秒数从最后活动事件恢复,不是从 0 开始");
+
+  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  es.emit({ kind: "content_delta", session_id: "s1", content: "开始输出" });
+  await settle();
+  assert.equal(document.querySelector(".msg.pending"), null, "首 token 到达后等待卡撤掉");
+});

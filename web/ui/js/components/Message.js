@@ -100,17 +100,24 @@ export function LiveMessage({ live, compacting }) {
   </div>`;
 }
 
-export function PendingMessage({ compacting }) {
+export function PendingMessage({ compacting, startedAt }) {
   const [sec, setSec] = useState(0);
   useEffect(() => {
-    const t0 = Date.now();
-    const timer = setInterval(() => setSec(Math.floor((Date.now() - t0) / 1000)), 1000);
+    const t0 = startedAt || Date.now();
+    const tick = () => setSec(Math.max(0, Math.floor((Date.now() - t0) / 1000)));
+    tick();
+    const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [startedAt]);
+  const hint = compacting
+    ? "正在压缩上下文,等待摘要…(期间输入已暂停)"
+    : sec >= 8
+      ? "服务端解析上下文中(prefill),大上下文/刚回传大文件时首 token 较慢…"
+      : "等待模型响应…(大上下文首次推理可能较慢)";
   return html`<div class="msg pending">
     <div class="m-card">
       <span class="spinner"></span>
-      <span>${compacting ? "正在压缩上下文,等待摘要…(期间输入已暂停)" : "等待模型响应…(大上下文首次推理可能较慢)"}</span>
+      <span>${hint}</span>
       <span class="pending-sec">${sec}s</span>
     </div>
   </div>`;
