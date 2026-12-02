@@ -271,6 +271,10 @@ func (p *platform) RunTray(icon []byte, onOpen func(), onExit func()) {
 	}, nil)
 }
 
+func (p *platform) Notify(title, body string, warn bool) {
+	systray.ShowBalloon(title, body, warn)
+}
+
 type window struct {
 	wv webview2.WebView
 }

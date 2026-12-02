@@ -49,6 +49,7 @@ type Platform interface {
 	SetDarkTitleBar(w Window, dark bool)
 	PrefersDark() bool
 	RunTray(icon []byte, onOpen func(), onExit func())
+	Notify(title, body string, warn bool)
 }
 
 type Deps struct {
@@ -245,6 +246,9 @@ func Run(args []string, d Deps) {
 		platform.SetDarkTitleBar(w, platform.PrefersDark())
 		_ = w.Bind("mcSetDarkTitleBar", func(dark bool) {
 			w.Dispatch(func() { platform.SetDarkTitleBar(w, dark) })
+		})
+		_ = w.Bind("mcNotify", func(title, body string, warn bool) {
+			platform.Notify(title, body, warn)
 		})
 		w.Navigate(app.url)
 		w.Run()

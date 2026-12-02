@@ -150,6 +150,8 @@ func (p *platform) SetDarkTitleBar(w desktop.Window, dark bool) {
 
 func (p *platform) PrefersDark() bool { return false }
 
+func (p *platform) Notify(title, body string, warn bool) {}
+
 func (p *platform) RunTray(icon []byte, onOpen func(), onExit func()) {
 	systray.Register(func() {
 		systray.SetIcon(icon)

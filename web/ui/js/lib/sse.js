@@ -50,6 +50,7 @@ export function disconnectEvents() {
 
 export function onEvent(m) {
   const state = getState();
+  const wasCompacting = state.compacting && (m.kind === "status" || m.kind === "error");
   dispatch({ type: "sse", msg: m });
 
   const mine = !m.session_id || m.session_id === state.current;
@@ -82,6 +83,7 @@ export function onEvent(m) {
             }
           }
         }
+        if (!wasCompacting) notifyTaskFinished(m);
         loadSessions();
         return;
       }
@@ -121,6 +123,19 @@ export function onEvent(m) {
 
 function clearSending() {
   setState({ sending: false });
+}
+
+function notifyTaskFinished(m) {
+  if (typeof window === "undefined" || typeof window.mcNotify !== "function") return;
+  const st = getState();
+  const focused = typeof document !== "undefined" && typeof document.hasFocus === "function" && document.hasFocus();
+  if (focused && m.session_id === st.current) return;
+  const sess = (st.sessions || []).find((s) => s.session_id === m.session_id);
+  const name = (sess && sess.title) || "会话 " + String(m.session_id || "").slice(0, 8);
+  const done = m.status === "task_done";
+  try {
+    window.mcNotify(done ? "✓ 任务完成" : "⏹ 任务已停止", name, !done);
+  } catch (e) {}
 }
 
 const SPEED_WINDOW_MS = 4000;
