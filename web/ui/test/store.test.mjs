@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { initialState, applyEvent, applyResync, setState, getState } from "../js/lib/store.js";
+import { makeToolStep } from "../js/lib/transcript.js";
 
 function makeState(extra) {
   return Object.assign({}, initialState, {
@@ -163,6 +164,26 @@ test("store: 任务已结束的 resync 把剩余步骤标成已执行未收到�
   const r = applyResync(s, [], false);
   assert.equal(r.run.steps[0].phase, "lost");
   assert.equal(r.run.steps[0].folded, true);
+});
+
+test("store: 刷新后仍在跑的工具从历史卡片提回实时运行区,不再误报 prefill", () => {
+  const soft = makeToolStep({ name: "exec", args: '{"command":"long"}', phase: "soft" });
+  const s = makeState({ running: true, rows: [{ key: "r1", kind: "steps", steps: [soft] }] });
+  const events = [{ type: "tool/call", created_at: "2026-11-13T10:00:00.000Z", payload: { name: "exec", args: '{"command":"long"}' } }];
+  const r = applyResync(s, events, true);
+  assert.equal(r.run.steps.length, 1, "在跑的工具要回到 run.steps,等待卡才不会误报 prefill");
+  assert.equal(r.run.steps[0].phase, "run");
+  assert.equal(r.run.steps[0].name, "exec");
+  assert.ok(!r.rows.some((row) => (row.steps || []).some((x) => x.key === soft.key)), "历史卡片里不再留这份在跑步骤");
+});
+
+test("store: 刷新时历史里没有的在跑调用,按账本补一个实时步骤", () => {
+  const s = makeState({ running: true, rows: [] });
+  const events = [{ type: "tool/call", created_at: "2026-11-13T10:00:00.000Z", payload: { name: "job_output", args: '{"job":"x","wait":true}' } }];
+  const r = applyResync(s, events, true);
+  assert.equal(r.run.steps.length, 1);
+  assert.equal(r.run.steps[0].name, "job_output");
+  assert.equal(r.run.steps[0].phase, "run");
 });
 
 test("store: setState 的函数式 patch 也只当补丁合并,不许整份替换", () => {

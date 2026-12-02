@@ -579,6 +579,21 @@ function isOpen(s) {
   return s && s.kind !== "think" && s.result == null && s.phase !== "notrun" && s.phase !== "lost";
 }
 
+function promoteToRun(st, key) {
+  const run = runOf(st);
+  if (run.steps.some((s) => s.key === key)) return st;
+  let moved = null;
+  const rows = [];
+  for (const r of st.rows) {
+    if (!r.steps) { rows.push(r); continue; }
+    const keep = r.steps.filter((s) => s.key !== key);
+    if (keep.length !== r.steps.length) moved = r.steps.find((s) => s.key === key);
+    if (keep.length) rows.push(Object.assign({}, r, { steps: keep }));
+  }
+  if (!moved) return st;
+  return Object.assign({}, st, { rows, run: { steps: run.steps.concat([moved]) } });
+}
+
 export function applyResync(st, events, active) {
   const lastByCall = {};
   events.forEach((ev, i) => {
@@ -619,17 +634,34 @@ export function applyResync(st, events, active) {
     }
     if (filled || !active) continue;
     const c = lastCall[name];
-    if (!c) continue; 
+    if (!c) continue;
     const pending = lastRes[name] === undefined || c.i > lastRes[name];
     if (!pending) continue;
-    if (c.t) {
-      s = patchStep(s, step.key, {
-        t0: c.t,
+    s = patchStep(s, step.key, {
+      t0: c.t || step.t0 || Date.now(),
+      phase: "run",
+      folded: false,
+      holdUntil: 0,
+      timeout: step.timeout || toolTimeoutSec(c.args, name),
+      args: step.phase === "soft" && !step.args && c.args != null ? String(c.args) : step.args,
+    });
+    s = promoteToRun(s, step.key);
+  }
+  if (active) {
+    for (const name of Object.keys(lastCall)) {
+      const c = lastCall[name];
+      const pending = lastRes[name] === undefined || c.i > lastRes[name];
+      if (!pending) continue;
+      if (findOpenStep(runOf(s).steps, name)) continue;
+      const step = makeToolStep({
+        name,
+        args: c.args != null ? String(c.args) : "",
         phase: "run",
+        t0: c.t || Date.now(),
+        timeout: toolTimeoutSec(c.args, name),
         folded: false,
-        timeout: step.timeout || toolTimeoutSec(c.args, name),
-        args: step.phase === "soft" && !step.args && c.args != null ? String(c.args) : step.args,
       });
+      s = withRun(s, runOf(s).steps.concat([step]));
     }
   }
   if (!active) {
