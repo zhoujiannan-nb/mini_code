@@ -186,6 +186,19 @@ test("store: 刷新时历史里没有的在跑调用,按账本补一个实时步
   assert.equal(r.run.steps[0].phase, "run");
 });
 
+test("store: 思考后接工具,思考步骤折叠进历史区,实时区只留在跑的工具", () => {
+  let s = makeState({ running: true });
+  s = applyEvent(s, { kind: "reasoning_delta", session_id: "s1", reasoning: "想了很久的一段" });
+  assert.ok(s.live, "流式思考先挂在 live 上");
+  s = applyEvent(s, { kind: "tool_start", session_id: "s1", tool_name: "exec", tool_args: '{"command":"go test"}' });
+  assert.equal(s.live, null, "思考已转存,不再占 live");
+  const think = s.run.steps.find((x) => x.kind === "think");
+  const tool = s.run.steps.find((x) => x.kind !== "think");
+  assert.ok(think && think.folded, "转存的思考要折叠,不能混进实时执行区");
+  assert.equal(tool.phase, "run");
+  assert.equal(tool.folded, false);
+});
+
 test("store: setState 的函数式 patch 也只当补丁合并,不许整份替换", () => {
   const keep = getState();
   try {

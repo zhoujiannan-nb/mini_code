@@ -77,7 +77,6 @@ export function makeStep(init) {
   if (s.kind === "think") {
     s.name = "";
     s.phase = "done";
-    s.folded = false;
   }
   return s;
 }

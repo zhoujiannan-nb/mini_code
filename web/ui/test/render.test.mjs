@@ -1236,3 +1236,30 @@ test("render: 刷新进入运行中会话,无流式输出时等待卡可见(pref
   await settle();
   assert.equal(document.querySelector(".msg.pending"), null, "首 token 到达后等待卡撤掉");
 });
+
+test("render: 只有思考在流式时,只画思考框,不画「正在执行」和 prefill 等待卡", async () => {
+  await resetAll();
+  mountApp();
+  await settle();
+  document.querySelector("#sess-list .sess-item").click();
+  await settle();
+  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+
+  es.emit({ kind: "status", session_id: "s1", status: "task_started" });
+  es.emit({ kind: "reasoning_delta", session_id: "s1", reasoning: "先想清楚再动手" });
+  await settle();
+  assert.ok(document.querySelector("#messages .think-box.live"), "流式思考有可见小框");
+  assert.match(document.querySelector("#messages .think-box.live").textContent, /思考中/);
+  assert.equal(document.querySelector("#messages .msg.pending"), null, "思考中不许再报 prefill 等待");
+  assert.equal(document.querySelector("#messages .ms-live"), null, "没有工具在跑就不画「正在执行」卡");
+
+  es.emit({ kind: "tool_start", session_id: "s1", tool_name: "pwsh", tool_args: '{"command":"go test ./..."}' });
+  await settle();
+  const hd = document.querySelector("#messages .ms-live-hd");
+  assert.ok(hd, "工具开跑后实时卡出现");
+  assert.match(hd.textContent, /正在执行/, "标题如实说正在执行");
+  assert.match(hd.textContent, /pwsh/, "最近一步是工具名,不是思考中");
+  assert.equal(document.querySelector("#messages .msg.pending"), null, "工具在跑时不报 prefill");
+  assert.equal(document.querySelectorAll("#messages .ms-live-body .think-box").length, 0, "已完成的思考折叠进历史,不占实时区");
+  assert.equal(document.querySelectorAll("#messages .think-box.live").length, 0, "同一时刻只有一个状态在直播");
+});

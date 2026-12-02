@@ -460,7 +460,7 @@ export function applyEvent(st, m) {
         const row = { key: newKey("ai"), kind: "assistant", text: live.content, reasoning: live.reasoning, steps: runOf(s).steps };
         s = Object.assign({}, s, { rows: s.rows.concat([row]), run: { steps: [] }, live: null });
       } else if (live && live.reasoning) {
-        const steps = runOf(s).steps.concat([makeThinkStep(live.reasoning, false)]);
+        const steps = runOf(s).steps.concat([makeThinkStep(live.reasoning, true)]);
         s = Object.assign({}, s, { run: { steps }, live: null });
       }
       s = Object.assign({}, s, { pending: null });

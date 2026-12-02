@@ -11,6 +11,7 @@ import {
 } from "../lib/tools.js";
 import { fmtBytes, byteLenOf, fmtRun } from "../lib/format.js";
 import { dispatch } from "../lib/store.js";
+import { phaseHeadline } from "../lib/phase.js";
 import { ThinkBox } from "./ThinkBox.js";
 import { TodoCard } from "./TodoCard.js";
 
@@ -18,7 +19,6 @@ const html = htm.bind(h);
 
 function StepView({ step, running, now }) {
   if (step.kind === "think") return html`<${ThinkBox} text=${step.text} />`;
-
   const tag = stepTag(step, running);
   const arg = toolArgDisplay(step.name, step.args);
   const todos = todoItemsOf(step.name, step.args);
@@ -73,6 +73,10 @@ function StepView({ step, running, now }) {
 
 export const Step = memo(StepView);
 
+function LiveThink({ step }) {
+  return html`<${ThinkBox} text=${step.text} live=${true} />`;
+}
+
 export function StepStrip({ steps, inline }) {
   const g = groupSteps(steps);
   const [open, setOpen] = useState(false);
@@ -98,7 +102,7 @@ export function StepsCard({ steps }) {
   </div>`;
 }
 
-export function LiveSteps({ steps, running }) {
+export function LiveSteps({ steps, running, phase }) {
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(Date.now());
   const visible = (steps || []).filter((s) => !s.folded);
@@ -117,17 +121,20 @@ export function LiveSteps({ steps, running }) {
   const parallel = visible.filter((s) => s.phase === "run").length;
   const last = visible[visible.length - 1];
   const lastHint = last.kind === "think" ? "思考中" : String(last.name || "tool");
+  const headline = phaseHeadline(phase);
   return html`<div class="msg steps ms-live-wrap">
     <${AgentAvatar} cls="c-avatar" />
     <div class=${"m-card ms-live" + (open ? "" : " collapsed")}>
       <div class="ms-live-hd" onClick=${() => setOpen((v) => !v)}>
-        <span class="spin"></span>正在执行<span class="ms-live-n">${visible.length} 步</span>${parallel > 1
+        <span class="spin"></span>${headline}<span class="ms-live-n">${visible.length} 步</span>${parallel > 1
           ? html`<span class="ms-live-n">${parallel} 个并行</span>` : null}
         <span class="ms-last">最近 ${lastHint}</span>
         <span class="ms-hint">${open ? "收起" : "展开"}</span>
       </div>
       <div class="ms-live-body">
-        ${visible.map((s) => html`<${Step} key=${s.key} step=${s} running=${running} now=${s.phase === "run" ? now : 0} />`)}
+        ${visible.map((s) => s.kind === "think"
+          ? html`<${LiveThink} key=${s.key} step=${s} />`
+          : html`<${Step} key=${s.key} step=${s} running=${running} now=${s.phase === "run" ? now : 0} />`)}
       </div>
     </div>
   </div>`;
