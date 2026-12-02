@@ -273,8 +273,10 @@ func (p *platform) RunTray(icon []byte, onOpen func(), onExit func()) {
 
 func (p *platform) Notify(title, body string, warn bool) {
 	slog.Info("desktop: tray notify", "title", title, "body", body, "warn", warn)
-	systray.ShowBalloon(title, body, warn)
+	showNotifyPopup(title, body, warn)
 }
+
+func (p *platform) SetNotifyClick(fn func()) { SetNotifyClick(fn) }
 
 type window struct {
 	wv webview2.WebView

@@ -51,6 +51,7 @@ type Platform interface {
 	PrefersDark() bool
 	RunTray(icon []byte, onOpen func(), onExit func())
 	Notify(title, body string, warn bool)
+	SetNotifyClick(fn func())
 }
 
 type Deps struct {
@@ -208,12 +209,11 @@ func Run(args []string, d Deps) {
 		closeCh:  make(chan struct{}),
 	}
 
+	platform.SetNotifyClick(app.handleShow)
+
 	if rt != nil {
 		rt.WatchTaskEnds(func(sessionID, title string, interrupted bool) {
-			app.mu.Lock()
-			open := app.current != nil
-			app.mu.Unlock()
-			if open || sessionID == "" {
+			if sessionID == "" {
 				return
 			}
 			if title == "" {
@@ -224,9 +224,9 @@ func Run(args []string, d Deps) {
 				}
 			}
 			if interrupted {
-				platform.Notify("⏹ 任务已停止", title, true)
+				platform.Notify(title+" 已停止", "点击打开 Mini Code", true)
 			} else {
-				platform.Notify("✓ 任务完成", title, false)
+				platform.Notify(title+" 已完成", "点击打开 Mini Code", false)
 			}
 		})
 	}
@@ -270,9 +270,6 @@ func Run(args []string, d Deps) {
 		platform.SetDarkTitleBar(w, platform.PrefersDark())
 		_ = w.Bind("mcSetDarkTitleBar", func(dark bool) {
 			w.Dispatch(func() { platform.SetDarkTitleBar(w, dark) })
-		})
-		_ = w.Bind("mcNotify", func(title, body string, warn bool) {
-			platform.Notify(title, body, warn)
 		})
 		w.Navigate(app.url)
 		w.Run()

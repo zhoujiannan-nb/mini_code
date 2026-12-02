@@ -152,6 +152,8 @@ func (p *platform) PrefersDark() bool { return false }
 
 func (p *platform) Notify(title, body string, warn bool) {}
 
+func (p *platform) SetNotifyClick(fn func()) {}
+
 func (p *platform) RunTray(icon []byte, onOpen func(), onExit func()) {
 	systray.Register(func() {
 		systray.SetIcon(icon)
