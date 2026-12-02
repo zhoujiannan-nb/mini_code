@@ -10,12 +10,12 @@ import (
 func (s *server) handlePluginMakePrompt(w http.ResponseWriter, r *http.Request) {
 	kind := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind")))
 	if kind == "" {
-		kind = plugin.CategoryAppearance
+		kind = plugin.CategoryTool
 	}
 	switch kind {
-	case plugin.CategoryProcess, plugin.CategoryTool, plugin.CategoryAppearance:
+	case plugin.CategoryProcess, plugin.CategoryTool:
 	default:
-		writeErr(w, http.StatusBadRequest, "kind 只能是 process / tool / appearance")
+		writeErr(w, http.StatusBadRequest, "kind 只能是 process / tool")
 		return
 	}
 	dir, _ := plugin.DirPath()
@@ -47,17 +47,6 @@ func pluginMakePrompt(kind, dir string) string {
 		b.WriteString("4. 输出直接打印到 stdout;超过 32KB 会被截断。失败时非零退出并往 stderr 写原因;\n")
 		b.WriteString("5. 不要和内置工具重名(read_file / write_file / exec / search / task…),重名会被忽略;\n")
 		b.WriteString("6. 插件 id 只能用小写字母、数字、减号,且必须和目录名一致。\n\n")
-	default:
-		b.WriteString("类型:**开机动画**(第三类)—— 一段启动画面。**只能做开机动画**:改界面外观的插件已经下线,不要写 styles / wallpaper / ui 字段。\n\n")
-		b.WriteString("要求:\n")
-		b.WriteString("1. 在 `" + dir + "\\<插件id>\\` 下建好目录,写一个 `plugin.json`;\n")
-		b.WriteString("2. `kind` 为 `\"appearance\"`,核心字段是 `boot: {\"entry\": \"index.html\", \"durationMs\": 8000}` —— " +
-			"入口是插件目录里的 HTML,可以带自己的 css/js/音频;\n")
-		b.WriteString("3. 动画文件走 `/bootanim/<id>/…`,跑在沙箱 iframe 里(sandbox 只有 allow-scripts,没有同源),\n")
-		b.WriteString("   所以它能动画、能出声,但读不到本应用的存储、也调不到本应用的接口(CSP connect-src 'none');\n")
-		b.WriteString("   主题和宿主说话只能用 `parent.postMessage({mc:'boot-anim', type:'ready|step|handoff|done'}, '*')`,必须自己兜住超时;\n")
-		b.WriteString("4. 颜色请用 CSS 变量和 `prefers-color-scheme`,同时兼容浅色和深色;\n")
-		b.WriteString("5. 插件 id 只能用小写字母、数字、减号,且必须和目录名一致。\n\n")
 	}
 	b.WriteString("做完之后:\n")
 	b.WriteString("- 把目录放到 `" + dir + "` 下(已经在了就不用动);\n")

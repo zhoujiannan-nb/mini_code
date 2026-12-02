@@ -272,6 +272,7 @@ func (p *platform) RunTray(icon []byte, onOpen func(), onExit func()) {
 }
 
 func (p *platform) Notify(title, body string, warn bool) {
+	slog.Info("desktop: tray notify", "title", title, "body", body, "warn", warn)
 	systray.ShowBalloon(title, body, warn)
 }
 

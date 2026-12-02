@@ -6,12 +6,11 @@ import { useStore, setState, toast, getState } from "../lib/store.js";
 import { loadStatus } from "../lib/actions.js";
 import {
   loadConfig, saveConfig, probeModel as probeModelRequest, fetchModels as fetchModelsRequest,
-  closeSettingsPanel, setSettingsPage, loadPluginCentre, bootLoadLocal,
+  closeSettingsPanel, setSettingsPage, loadPluginCentre,
 } from "../lib/settings.js";
 import { readThemeMode, setThemeMode } from "../lib/theme.js";
 import { UserAvatar, AgentAvatar, fileToAvatarDataURL, validateAvatarFile } from "../lib/avatars.js";
 import { saveUserAvatar, saveAgentAvatar } from "../lib/actions.js";
-import { BootSummary } from "./BootAnim.js";
 import { PluginCentre } from "./Plugins.js";
 
 const html = htm.bind(h);
@@ -146,7 +145,6 @@ export function Settings() {
       setMaxWorkers(cfg.max_workers || "");
       setState({ userAvatar: cfg.user_avatar || "", agentAvatar: cfg.agent_avatar || "" });
       setEditing(-1);
-      bootLoadLocal();
       loadPluginCentre();
     }).catch((e) => setError("读取配置失败:" + e.message));
   }, [open]);
@@ -390,14 +388,6 @@ export function Settings() {
                 <div id="w-url-line" class="pl-url-line">当前地址
                   <code>${"http://127.0.0.1:" + (webPort || "?")}</code> · 桌面窗口也是通过它加载界面
                 </div>
-              </div>
-              <div class="pl-sec">
-                <div class="pl-sec-title">开机动画</div>
-                <div class="frow"><label>当前</label><${BootSummary} /></div>
-                <button class="mode-btn" id="a-boot-goto" onClick=${() => {
-                  setSettingsPage("page-plugins");
-                  setState((s) => ({ ...s, plugins: { ...s.plugins, tab: "installed" } }));
-                }}>去插件中心设置 →</button>
               </div>
             </section>
 

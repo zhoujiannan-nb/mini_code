@@ -57,6 +57,7 @@ type Message struct {
 	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
 	WorkerID string `json:"worker_id,omitempty"`
 	Content         string   `json:"content"`
+	Compact         bool     `json:"compact,omitempty"`
 	Images          []string `json:"images,omitempty"`
 	Reasoning       string   `json:"reasoning,omitempty"`
 	ToolName        string   `json:"tool_name,omitempty"`
@@ -103,6 +104,12 @@ func NewStatusMessage(taskID, sessionID, channel, status, sessionKey string) Mes
 		content = "new session created"
 	}
 	return Message{ID: util.RandomHex(12), Kind: KindStatus, TaskID: taskID, Channel: channel, Status: status, SessionID: sessionID, SessionKey: sessionKey, Content: content, CreatedAt: time.Now()}
+}
+
+func newTaskEndStatus(taskID, sessionID, channel, status, sessionKey string, compact bool) Message {
+	m := NewStatusMessage(taskID, sessionID, channel, status, sessionKey)
+	m.Compact = compact
+	return m
 }
 
 func NewToolStartMessage(sessionID, sessionKey, name string, params map[string]interface{}) Message {
@@ -472,10 +479,14 @@ func (h *Hub) getRunCtx() context.Context {
 
 func (h *Hub) process(m Message) {
 	taskID := m.ID
+	compact := session.IsCompactRequestText(m.Content)
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("task processing panicked, contained", "task", taskID, "session", m.SessionID, "panic", r)
 			h.emit(NewErrorMessage(taskID, m.SessionID, m.SessionKey, m.Channel, fmt.Sprintf("task crashed (panic: %v)", r)))
+			if !compact {
+				h.emit(newTaskEndStatus(taskID, m.SessionID, m.Channel, StatusInterrupted, m.SessionKey, false))
+			}
 		}
 	}()
 	sess, err := h.resolveSession(m)
@@ -505,6 +516,9 @@ func (h *Hub) process(m Message) {
 	if err != nil {
 		slog.Error("task failed", "task", taskID, "session", sess.ID(), "err", err)
 		h.emit(NewErrorMessage(taskID, sess.ID(), sess.ChannelKey(), m.Channel, err.Error()))
+		if !compact {
+			h.emit(newTaskEndStatus(taskID, sess.ID(), m.Channel, StatusInterrupted, sess.ChannelKey(), false))
+		}
 		return
 	}
 
@@ -514,18 +528,18 @@ func (h *Hub) process(m Message) {
 		am.SessionKey = sess.ChannelKey()
 		am.Reasoning = reasoning
 		h.emit(am)
-		h.emit(NewStatusMessage(taskID, sess.ID(), m.Channel, StatusInterrupted, sess.ChannelKey()))
+		h.emit(newTaskEndStatus(taskID, sess.ID(), m.Channel, StatusInterrupted, sess.ChannelKey(), compact))
 		return
 	}
 
 	slog.Info("task finished", "task", taskID, "session", sess.ID())
-	if strings.TrimSpace(content) != "" || !session.IsCompactRequestText(m.Content) {
+	if strings.TrimSpace(content) != "" {
 		am := NewAssistantMessage(taskID, sess.ID(), m.Channel, content)
 		am.SessionKey = sess.ChannelKey()
 		am.Reasoning = reasoning
 		h.emit(am)
 	}
-	h.emit(NewStatusMessage(taskID, sess.ID(), m.Channel, StatusTaskDone, sess.ChannelKey()))
+	h.emit(newTaskEndStatus(taskID, sess.ID(), m.Channel, StatusTaskDone, sess.ChannelKey(), compact))
 }
 
 func (h *Hub) resolveSession(m Message) (*session.Session, error) {

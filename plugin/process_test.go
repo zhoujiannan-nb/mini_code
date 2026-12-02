@@ -41,7 +41,6 @@ func TestCategoryInferred(t *testing.T) {
 		{"process+tools", Manifest{Process: &ProcessSpec{Command: "x"},
 			Tools: []ToolSpec{{Name: "t", Command: "y"}}}, CategoryProcess},
 		{"tools only", Manifest{Tools: []ToolSpec{{Name: "t", Command: "y"}}}, CategoryTool},
-		{"boot only", Manifest{Boot: &BootSpec{Entry: "index.html"}}, CategoryAppearance},
 		{"empty", Manifest{}, CategoryAppearance},
 	}
 	for _, c := range cases {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 
@@ -25,7 +26,7 @@ type AppConfig struct {
 
 	AgentAvatar string `json:"agent_avatar,omitempty"`
 
-	BootAnim BootAnimConfig `json:"boot_anim"`
+	PluginRepo string `json:"plugin_repo,omitempty"`
 }
 
 const DefaultMaxWorkers = 5
@@ -122,7 +123,10 @@ func (c *AppConfig) Validate() error {
 	if c.MaxWorkers < 0 || c.MaxWorkers > 100 {
 		return fmt.Errorf("max_workers must be 0 (default 5) or between 1 and 100")
 	}
-	return c.BootAnim.Validate()
+	if c.PluginRepo != "" && !ValidPluginRepo(c.PluginRepo) {
+		return fmt.Errorf(`plugin_repo must look like "owner/name"`)
+	}
+	return nil
 }
 
 type ModelConfig struct {
@@ -162,7 +166,6 @@ func DefaultAppConfig() *AppConfig {
 		Models:       []ModelConfig{m},
 		DefaultModel: m.Name,
 		WebPort:      7500,
-		BootAnim:     DefaultBootAnimConfig(),
 	}
 }
 
@@ -276,5 +279,8 @@ func applyDefaults(cfg *AppConfig) {
 	if cfg.WebPort == 0 {
 		cfg.WebPort = 7500
 	}
-	applyBootAnimDefaults(cfg)
+	cfg.PluginRepo = strings.TrimSpace(strings.Trim(strings.TrimSpace(cfg.PluginRepo), "/"))
+	if cfg.PluginRepo == "" {
+		cfg.PluginRepo = DefaultPluginRepo
+	}
 }

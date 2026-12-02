@@ -240,7 +240,7 @@ func TestPluginMakePrompt(t *testing.T) {
 	srv := httptest.NewServer(NewServer(newTestBackend(t)))
 	defer srv.Close()
 
-	for _, kind := range []string{"process", "tool", "appearance"} {
+	for _, kind := range []string{"process", "tool"} {
 		code, body := doJSON(t, "GET", srv.URL+"/api/plugins/prompt?kind="+kind, "")
 		if code != 200 {
 			t.Fatalf("%s: status = %d", kind, code)
@@ -267,16 +267,8 @@ func TestPluginMakePrompt(t *testing.T) {
 	if code != 200 || !strings.Contains(body, "stdin") {
 		t.Errorf("tool prompt does not mention stdin")
 	}
-	_, body = doJSON(t, "GET", srv.URL+"/api/plugins/prompt?kind=appearance", "")
-	for _, want := range []string{"boot", "index.html", ".js"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("appearance prompt is missing %q", want)
-		}
-	}
-	for _, unwanted := range []string{"composer-bar", "ui.slots", "styles:"} {
-		if strings.Contains(body, unwanted) {
-			t.Errorf("appearance prompt still teaches the removed UI mechanism (%q)", unwanted)
-		}
+	if code, _ := doJSON(t, "GET", srv.URL+"/api/plugins/prompt?kind=appearance", ""); code != 400 {
+		t.Errorf("appearance prompt status = %d, want 400 (retired)", code)
 	}
 	if code, _ := doJSON(t, "GET", srv.URL+"/api/plugins/prompt?kind=nonsense", ""); code != 400 {
 		t.Errorf("unknown kind status = %d, want 400", code)

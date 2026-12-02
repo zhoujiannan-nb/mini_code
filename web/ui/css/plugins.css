@@ -220,16 +220,6 @@
 }
 .pl-tile:hover .pl-tile-go { color: var(--accent-t); }
 
-.pl-tile-cur {
-  position: absolute; right: 10px; top: 10px;
-  font-size: 10px; line-height: 1;
-  padding: 3px 7px; border-radius: 999px;
-  color: var(--accent-t);
-  background: var(--accent-l);
-  border: 1px solid transparent;
-}
-.pl-tile.has-cur .pl-tile-top .pl-tagcat { margin-right: 46px; }
-
 .pl-detail {
   min-width: 0;
   margin-top: 12px;

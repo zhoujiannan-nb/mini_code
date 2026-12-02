@@ -118,7 +118,6 @@ function routesFor({ sessions, messages, events, extra } = {}) {
     [/^\/api\/agent-avatar$/, () => jsonResponse({ avatar: "" })],
     [/^\/api\/approvals$/, () => jsonResponse([])],
     [/^\/api\/plugins$/, () => jsonResponse({ plugins: [], dir: "", slots: [] })],
-    [/^\/api\/bootanim$/, () => jsonResponse({ dir: "", legacy_dir: "", themes: [], play: null })],
     [/^\/api\/config$/, () => jsonResponse({ web_port: 4321, models: [], default_model: "", user_avatar: "", agent_avatar: "" })],
     [/^\/api\/fs\/open$/, () => jsonResponse({ ok: true })],
     [/^\/api\/fs\/search/, () => jsonResponse({ dirs: [] })],
@@ -1008,7 +1007,6 @@ test("render: 新会话发第一条消息接管后,store 的字段一个都不�
   assert.ok(Array.isArray(st.sessions), "sessions 还是数组");
   assert.ok(document.querySelector("#model-name"), "输入区还画得出来");
   assert.ok(st.models.length >= 1, "模型列表还在");
-  assert.ok(document.querySelector("#a-boot-summary"), "开机动画摘要还画得出来");
   assert.ok(document.querySelector("#think-pill"), "思考胶囊还在");
   assert.ok(fetchMock.callsTo("/api/messages").length >= 1, "发了一次消息");
 });

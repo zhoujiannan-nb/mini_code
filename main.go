@@ -249,7 +249,7 @@ func (rt *runtime) SaveConfig(cfg *config.AppConfig) (*web.SaveResult, error) {
 		old.TitleAutoEnabled() == cfg.TitleAutoEnabled() && old.TitleModel == cfg.TitleModel &&
 		old.WorkerLimit() == cfg.WorkerLimit() &&
 		old.UserAvatar == cfg.UserAvatar && old.AgentAvatar == cfg.AgentAvatar &&
-		config.SameBootAnim(old.BootAnim, cfg.BootAnim) {
+		old.PluginRepo == cfg.PluginRepo {
 		return &web.SaveResult{Message: "配置没有变化"}, nil
 	}
 
@@ -305,9 +305,6 @@ func (rt *runtime) SaveConfig(cfg *config.AppConfig) (*web.SaveResult, error) {
 	}
 	if old.WebPort != cfg.WebPort {
 		notes = append(notes, "web 端口将在下次启动时生效")
-	}
-	if !config.SameBootAnim(old.BootAnim, cfg.BootAnim) {
-		notes = append(notes, "开机动画设置已保存,下次打开窗口时生效")
 	}
 
 	result.Message = "配置已保存"

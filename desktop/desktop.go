@@ -22,6 +22,7 @@ type Runtime interface {
 	CloseAll()
 	Handler() http.Handler
 	StartHub(ctx context.Context)
+	WatchTaskEnds(fn func(sessionID, title string, interrupted bool))
 }
 
 type Window interface {
@@ -205,6 +206,29 @@ func Run(args []string, d Deps) {
 		url:      fmt.Sprintf("http://127.0.0.1:%d", port),
 		openCh:   make(chan struct{}, 1),
 		closeCh:  make(chan struct{}),
+	}
+
+	if rt != nil {
+		rt.WatchTaskEnds(func(sessionID, title string, interrupted bool) {
+			app.mu.Lock()
+			open := app.current != nil
+			app.mu.Unlock()
+			if open || sessionID == "" {
+				return
+			}
+			if title == "" {
+				if len(sessionID) > 8 {
+					title = "会话 " + sessionID[:8]
+				} else {
+					title = "会话 " + sessionID
+				}
+			}
+			if interrupted {
+				platform.Notify("⏹ 任务已停止", title, true)
+			} else {
+				platform.Notify("✓ 任务完成", title, false)
+			}
+		})
 	}
 
 	platform.StartShowListener(app.handleShow)

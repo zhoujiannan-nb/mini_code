@@ -79,10 +79,14 @@ func newTestEnv(t *testing.T, step func(n int64, reqBody []byte) (string, *mockT
 	t.Helper()
 	srv := httptest.NewServer((&mockLLM{step: step}).handler())
 	t.Cleanup(srv.Close)
+	return newTestEnvWithURL(t, srv.URL)
+}
 
+func newTestEnvWithURL(t *testing.T, baseURL string) *testEnv {
+	t.Helper()
 	cfg := config.ModelConfig{
 		Provider:      "vllm",
-		BaseURL:       srv.URL,
+		BaseURL:       baseURL,
 		APIKey:        "test",
 		ModelName:     "mock",
 		MaxTokens:     2048,
@@ -495,5 +499,64 @@ func TestHubActiveTaskAndCancel(t *testing.T) {
 	}
 	if sess.Status() != "interrupted" {
 		t.Fatalf("session status = %q, want interrupted", sess.Status())
+	}
+}
+
+func TestHubFailedTaskEmitsInterrupted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	env := newTestEnvWithURL(t, srv.URL)
+
+	out := env.hub.Subscribe("fail-check")
+	defer env.hub.Unsubscribe("fail-check")
+
+	env.hub.Submit(NewUserMessage("test", "fail please"))
+
+	sawError := false
+	sawInterrupted := false
+	deadline := time.After(20 * time.Second)
+	for !sawError || !sawInterrupted {
+		select {
+		case m := <-out:
+			if m.Kind == KindError {
+				sawError = true
+			}
+			if m.Kind == KindStatus && m.Status == StatusInterrupted {
+				sawInterrupted = true
+				if m.Compact {
+					t.Fatal("a failed normal task must not be flagged compact")
+				}
+			}
+		case <-deadline:
+			t.Fatalf("failed task must emit error+interrupted, got error=%v interrupted=%v", sawError, sawInterrupted)
+		}
+	}
+}
+
+func TestHubTaskDoneCarriesCompactFlag(t *testing.T) {
+	env := newTestEnv(t, func(n int64, _ []byte) (string, *mockToolCall) {
+		return "ok", nil
+	})
+
+	out := env.hub.Subscribe("compact-flag")
+	defer env.hub.Unsubscribe("compact-flag")
+
+	env.hub.Submit(NewUserMessage("test", "just a normal task"))
+
+	deadline := time.After(20 * time.Second)
+	for {
+		select {
+		case m := <-out:
+			if m.Kind == KindStatus && m.Status == StatusTaskDone {
+				if m.Compact {
+					t.Fatal("normal task_done must carry compact=false")
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("no task_done observed")
+		}
 	}
 }

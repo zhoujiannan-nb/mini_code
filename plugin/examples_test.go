@@ -88,33 +88,3 @@ func TestExampleProcessDemoIsSelfContained(t *testing.T) {
 		t.Error("the process example should expose itself so the model can query it")
 	}
 }
-
-func TestExampleBootAnimDeclaresEntry(t *testing.T) {
-	entries, err := os.ReadDir(examplesRoot())
-	if err != nil {
-		t.Skipf("no examples directory: %v", err)
-	}
-	var seen int
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		p, err := LoadDir(filepath.Join(examplesRoot(), e.Name()), e.Name())
-		if err != nil || p.Boot == nil {
-			continue
-		}
-		seen++
-		entry := p.BootEntryFile()
-		full, err := p.FilePath(entry)
-		if err != nil {
-			t.Errorf("boot entry path: %v", err)
-			continue
-		}
-		if _, err := os.Stat(full); err != nil {
-			t.Errorf("boot entry %q is missing on disk", entry)
-		}
-	}
-	if seen == 0 {
-		t.Skip("no boot-anim example shipped")
-	}
-}

@@ -82,10 +82,6 @@ func NewServer(be Backend) http.Handler {
 	mux.HandleFunc("POST /api/plugins/install", s.handlePluginInstall)
 	mux.HandleFunc("GET /api/plugins/prompt", s.handlePluginMakePrompt)
 
-	mux.HandleFunc("GET /bootanim/", s.handleBootAnimAsset)
-	mux.HandleFunc("GET /api/bootanim", s.handleBootAnimList)
-	mux.HandleFunc("PUT /api/bootanim", s.handleBootAnimSave)
-
 	mux.HandleFunc("GET /api/healthz", s.handleHealthz)
 	mux.HandleFunc("GET /api/avatar", s.handleUserAvatarGet)
 	mux.HandleFunc("POST /api/avatar", s.handleUserAvatarSet)
@@ -160,7 +156,6 @@ func (s *server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	page = injectBootAnim(page, s.bootAnimBootJSON())
 	page = injectPluginAssets(page)
 	w.Write([]byte(page))
 }
@@ -1035,17 +1030,16 @@ func (s *server) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if cfg.BootAnim.IsZero() {
-		if cur := s.be.GetConfig(); cur != nil {
-			cfg.BootAnim = cur.BootAnim
-		}
-	}
 	if cfg.MaxWorkers <= 0 {
 		if cur := s.be.GetConfig(); cur != nil {
 			cfg.MaxWorkers = cur.MaxWorkers
 		}
 	}
-	cfg.BootAnim.Normalize()
+	if strings.TrimSpace(cfg.PluginRepo) == "" {
+		if cur := s.be.GetConfig(); cur != nil {
+			cfg.PluginRepo = cur.PluginRepo
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

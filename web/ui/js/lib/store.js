@@ -68,7 +68,6 @@ export const initialState = {
   superTab: "sources",    
   superOv: null,         
   superDrawer: null,     
-  boot: { dir: "", legacyDir: "", themes: [], play: null, picked: "" },
   plugins: {
     list: [], dir: "", catalog: [], catalogMsg: "", repo: "",
     tab: "installed", filter: "", catalogKind: "", busy: null, sel: "", mSel: "",
@@ -532,8 +531,11 @@ export function applyEvent(st, m) {
       }
       if (m.status === "interrupted") {
         const s = finishRun(st, { text: "" });
+        if (st.compacting || m.compact) {
+          return Object.assign({}, s, { running: false, sending: false, compacting: false });
+        }
         const rows = s.rows.concat([{ key: newKey("status"), kind: "status", text: "⏹ 任务已中断(已保留进度,可继续发送消息)" }]);
-        return Object.assign({}, s, { rows, running: false, sending: false });
+        return Object.assign({}, s, { rows, running: false, sending: false, compacting: false });
       }
       if (m.status === "task_done") {
         const s = finishRun(st, { text: "" });

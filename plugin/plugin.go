@@ -36,7 +36,6 @@ type Manifest struct {
 
 	Tools     []ToolSpec    `json:"tools,omitempty"`
 	Process   *ProcessSpec  `json:"process,omitempty"`
-	Boot *BootSpec `json:"boot,omitempty"`
 }
 
 const (
@@ -60,9 +59,6 @@ func (p Plugin) Category() string {
 	if len(p.Tools) > 0 {
 		return CategoryTool
 	}
-	if p.Boot != nil {
-		return CategoryAppearance
-	}
 	return CategoryAppearance
 }
 
@@ -82,9 +78,6 @@ func (p Plugin) Kinds() []string {
 	}
 	if len(p.Manifest.Tools) > 0 {
 		kinds = append(kinds, "tools")
-	}
-	if p.Boot != nil {
-		kinds = append(kinds, "boot")
 	}
 	return kinds
 }
@@ -169,7 +162,7 @@ func loadOne(dir, dirName string) (Plugin, error) {
 }
 
 func (p Plugin) validate() error {
-	if !config.ValidBootAnimID(p.ID) {
+	if !config.ValidPluginID(p.ID) {
 		return fmt.Errorf("plugin id %q must be lowercase letters, digits and dashes", p.ID)
 	}
 	toolNames := make(map[string]bool, len(p.Tools))
@@ -194,9 +187,6 @@ func (p Plugin) validate() error {
 		if strings.TrimSpace(t.Description) == "" {
 			t.Description = "Plugin tool " + t.Name
 		}
-	}
-	if err := p.validateBoot(); err != nil {
-		return err
 	}
 	if p.Process != nil {
 		if strings.TrimSpace(p.Process.Command) == "" {

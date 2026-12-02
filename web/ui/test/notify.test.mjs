@@ -78,3 +78,20 @@ test("notify: web 模式没有桥函数,静默跳过", () => {
   focus(false);
   assert.doesNotThrow(() => onEvent({ kind: "status", status: "task_done", session_id: "s1" }));
 });
+
+test("notify: 服务端 compact 标记的完成事件不弹,失焦也不弹", () => {
+  const calls = arm([{ session_id: "s1", title: "长会话" }], "s1");
+  focus(false);
+  onEvent({ kind: "status", status: "task_done", session_id: "s1", compact: true });
+  assert.equal(calls.length, 0);
+});
+
+test("notify: 任务失败(错误后的 interrupted)也弹警示", () => {
+  const calls = arm([{ session_id: "s1", title: "写部署脚本" }], "s1");
+  focus(false);
+  onEvent({ kind: "error", content: "boom", session_id: "s1" });
+  onEvent({ kind: "status", status: "interrupted", session_id: "s1" });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].title, /停止/);
+  assert.equal(calls[0].warn, true);
+});

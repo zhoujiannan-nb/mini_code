@@ -86,7 +86,6 @@ export const ROUTES = Object.freeze({
   pluginCatalog: "/api/plugins/catalog",
   pluginInstall: "/api/plugins/install",
   pluginPrompt: (kind) => "/api/plugins/prompt?kind=" + encodeURIComponent(kind),
-  bootanim: "/api/bootanim",
   superEnsure: "/api/super/ensure",
   superOverview: "/api/super/overview",
   superSchedCreate: "/api/super/schedules/create",

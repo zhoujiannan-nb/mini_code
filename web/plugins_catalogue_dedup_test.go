@@ -12,12 +12,12 @@ import (
 func TestCatalogueDeduplicatesAliasBuckets(t *testing.T) {
 	pluginHome(t)
 
-	one := `{"id":"mc-test","name":"测试动画","version":"1.0.0","path":"boot-anim/mc-test",
-	         "category":"appearance",
-	         "files":[{"path":"boot-anim/mc-test/plugin.json","size":2,"sha256":"00"}]}`
+	one := `{"id":"mc-test","name":"测试程序","version":"1.0.0","path":"process/mc-test",
+	         "category":"process",
+	         "files":[{"path":"process/mc-test/plugin.json","size":2,"sha256":"00"}]}`
 	idx := `{"schema":1,"repo":"x/y","ref":"main","kinds":{
-	          "appearance": [` + one + `],
-	          "boot-anim":  [` + strings.Replace(one, `,"category":"appearance"`, "", 1) + `]
+	          "process": [` + one + `],
+	          "service": [` + strings.Replace(one, `,"category":"process"`, "", 1) + `]
 	        }}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -25,9 +25,9 @@ func TestCatalogueDeduplicatesAliasBuckets(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	old := bootAnimGitHubBase
-	bootAnimGitHubBase = srv.URL
-	defer func() { bootAnimGitHubBase = old }()
+	old := pluginGitHubRawBase
+	pluginGitHubRawBase = srv.URL
+	defer func() { pluginGitHubRawBase = old }()
 	pluginCatalogueCache.mu.Lock()
 	pluginCatalogueCache.key, pluginCatalogueCache.idx = "", nil
 	pluginCatalogueCache.at, pluginCatalogueCache.err = time.Time{}, nil
@@ -58,12 +58,11 @@ func TestCatalogueDeduplicatesAliasBuckets(t *testing.T) {
 		t.Fatalf("the same plugin in two buckets became %d cards: %v\n%s",
 			len(ids), ids, body)
 	}
-	if got := payload.Entries[0]; got.ID != "mc-test" || got.Category != "appearance" {
+	if got := payload.Entries[0]; got.ID != "mc-test" || got.Category != "process" {
 		t.Errorf("kept the wrong entry: %+v", got)
 	}
-	if kind := payload.Entries[0].Kind; kind != "boot-anim" {
-		t.Errorf("kept the alias bucket %q, want boot-anim (the appearance-only bucket is hidden, "+
-			"the boot bucket survives)", kind)
+	if kind := payload.Entries[0].Kind; kind != "process" {
+		t.Errorf("kept the alias bucket %q, want process (first bucket by name wins)", kind)
 	}
 }
 
@@ -83,9 +82,9 @@ func TestCatalogueKeepsDistinctPluginsAcrossBuckets(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	old := bootAnimGitHubBase
-	bootAnimGitHubBase = srv.URL
-	defer func() { bootAnimGitHubBase = old }()
+	old := pluginGitHubRawBase
+	pluginGitHubRawBase = srv.URL
+	defer func() { pluginGitHubRawBase = old }()
 	pluginCatalogueCache.mu.Lock()
 	pluginCatalogueCache.key, pluginCatalogueCache.idx = "", nil
 	pluginCatalogueCache.at, pluginCatalogueCache.err = time.Time{}, nil
@@ -95,12 +94,12 @@ func TestCatalogueKeepsDistinctPluginsAcrossBuckets(t *testing.T) {
 	defer s.Close()
 
 	_, body := doJSON(t, "GET", s.URL+"/api/plugins/catalog", "")
-	for _, want := range []string{"boot-c", "web-b"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("catalogue lost %q: %s", want, body)
-		}
+	if !strings.Contains(body, "web-b") {
+		t.Errorf("catalogue lost %q: %s", "web-b", body)
 	}
-	if strings.Contains(body, "skin-a") {
-		t.Errorf("an appearance-only skin must be hidden from the catalogue: %s", body)
+	for _, hidden := range []string{"skin-a", "boot-c"} {
+		if strings.Contains(body, hidden) {
+			t.Errorf("an appearance/boot plugin must be hidden from the catalogue (%q): %s", hidden, body)
+		}
 	}
 }

@@ -174,7 +174,7 @@ test("store: setState 的函数式 patch 也只当补丁合并,不许整份替�
     for (const k of Object.keys(initialState)) {
       assert.ok(k in st, "字段没被丢掉: " + k);
     }
-    assert.ok(st.boot && typeof st.boot === "object", "boot 还在(读 boot.play 的地方不再炸)");
+    assert.ok(st.plugins && typeof st.plugins === "object", "plugins 还在(读 plugins.list 的地方不再炸)");
     assert.ok(Array.isArray(st.models), "models 还在(读 models.find 的地方不再炸)");
   } finally {
     setState(() => keep); 

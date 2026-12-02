@@ -8,7 +8,6 @@ import {
   plStopPoll, plToggle, plProcess, plLogs, plInstall, plUninstall, plMakePlugin,
 } from "../lib/settings.js";
 import { fmtBytes, fmtUptime } from "../lib/format.js";
-import { BootPlayPanel, bootActions } from "./BootAnim.js";
 
 const html = htm.bind(h);
 
@@ -40,8 +39,7 @@ function MakeBox() {
       <div class="pl-make-sub">点一下会新建会话并把提示词填进输入框,你改完再发。</div>
       <div class="pl-make-row">
         ${[["process", "⚙️", "程序插件", "启动外部 exe / python 服务,可暴露给模型查状态"],
-           ["tool", "🔧", "工具插件", "给模型追加一个工具(像网页搜索那样)"],
-           ["appearance", "🎬", "开机动画", "一段启动画面(沙箱 iframe,可带声音)"]].map(([kind, icon, name, hint]) => html`
+           ["tool", "🔧", "工具插件", "给模型追加一个工具(像网页搜索那样)"]].map(([kind, icon, name, hint]) => html`
           <button class="pl-make-btn" data-make=${kind} key=${kind} onClick=${() => plMakePlugin(kind)}>
             <span class="pm-icon">${icon}</span>
             <span class="pm-name">${name}</span>
@@ -53,8 +51,6 @@ function MakeBox() {
 }
 
 function Tile({ p }) {
-  const picked = useStore((s) => s.boot.picked);
-  const isCur = !!p.boot && picked === p.id;
   const cat = plCatMeta(p.category);
   let stat = null;
   if (p.process) {
@@ -62,13 +58,10 @@ function Tile({ p }) {
       <span class=${"pl-dot " + plStateClass(p.process.state)}></span>${plStateLabel(p.process.state)}
     </span>`;
   } else if (p.error) stat = "加载失败";
-  else if (isCur) stat = html`<span><b>开机动画</b> · 正在使用</span>`;
-  else if (p.boot) stat = "开机动画";
-  return html`<div class=${"pl-tile" + (p.enabled ? "" : " is-off") + (isCur ? " has-cur" : "")}
+  return html`<div class=${"pl-tile" + (p.enabled ? "" : " is-off")}
     data-id=${p.id} data-category=${p.category || ""} role="button" tabIndex=${0}
     title=${(p.description || p.id) + " —— 点击查看详情"}
     onClick=${() => setState((s) => ({ ...s, plugins: { ...s.plugins, sel: p.id } }))}>
-    ${isCur ? html`<span class="pl-tile-cur">当前</span>` : null}
     <span class="pl-tile-top">
       <span class="pl-tile-ico">${cat.icon}</span>
       <span class="pl-tile-name">${p.name || p.id}</span>
@@ -99,8 +92,6 @@ function InstalledDetail() {
   const p = plugins.list.find((x) => x.id === plugins.sel);
   if (!p) return null;
   const cat = plCatMeta(p.category);
-  const picked = useStore((s) => s.boot.picked);
-  const boot = p.boot ? bootActions(p, picked) : null;
   const actions = [];
   if (p.process) {
     const st = p.process;
@@ -113,16 +104,8 @@ function InstalledDetail() {
     actions.push(html`<button key="logs" class="mode-btn" data-act="logs"
       onClick=${() => plLogs(p.id)}>日志</button>`);
   }
-  if (boot) {
-    actions.push(html`<button key="prev" class="mode-btn" data-act="boot-preview"
-      onClick=${() => boot.preview()}>预览</button>`);
-    if (!boot.isCur) actions.push(html`<button key="set" class="mode-btn primary-ghost" data-act="boot-set"
-      onClick=${() => boot.set()}>设为开机动画</button>`);
-  }
 
   const caps = [];
-  if (p.boot) caps.push(["开机动画", (p.boot.entry || "index.html") +
-    (p.boot.duration_ms ? " · " + (Math.round(p.boot.duration_ms / 100) / 10) + " 秒" : "")]);
   if (p.tools && p.tools.length) caps.push(["工具", p.tools.join(", ")]);
 
   const facts = [];
@@ -152,7 +135,6 @@ function InstalledDetail() {
       ${p.process.endpoint ? html`<div class="pl-endpoint">接口 <code>${p.process.endpoint}</code></div>` : null}
       ${p.process.last_error ? html`<div class="pl-err">${p.process.last_error}</div>` : null}
     </div>` : null}
-    ${p.boot ? html`<${BootPlayPanel} plugin=${p} />` : null}
     ${caps.length ? html`<div class="pl-d-sec">
       <div class="pl-d-sec-title">能力</div>
       <div class="pl-facts">${caps.map(([k, v], i) => html`<div class="pl-fact" key=${i}>

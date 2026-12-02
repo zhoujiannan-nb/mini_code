@@ -1,5 +1,3 @@
-import "./bootanim-player.js";
-
 import { h, render } from "preact";
 import { App } from "./components/App.js";
 import { applyTheme, initThemeListener, readThemeMode } from "./lib/theme.js";

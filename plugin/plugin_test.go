@@ -76,13 +76,16 @@ func TestLoadRejectsBadToolName(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsEscapingBootEntry(t *testing.T) {
+func TestLegacyBootFieldsAreIgnored(t *testing.T) {
 	home := setHome(t)
-	for _, rel := range []string{"../outside.html", "/etc/passwd", `C:\Windows\win.ini`} {
-		writePlugin(t, home, "esc", `{"id":"esc","boot":{"entry":"`+strings.ReplaceAll(rel, `\`, `\\`)+`"}}`, nil)
-		if got := Load(); len(got) != 0 {
-			t.Fatalf("path %q must be rejected, got %+v", rel, got)
-		}
+	writePlugin(t, home, "old-boot", `{"id":"old-boot","kind":"appearance","boot":{"entry":"index.html","durationMs":2000}}`,
+		map[string]string{"index.html": "<html></html>"})
+	ps := Load()
+	if len(ps) != 1 {
+		t.Fatalf("a legacy boot manifest must still load (fields ignored), got %d plugins", len(ps))
+	}
+	if len(ps[0].Kinds()) != 0 {
+		t.Fatalf("legacy boot fields must not produce kinds: %v", ps[0].Kinds())
 	}
 }
 
@@ -152,10 +155,9 @@ func TestKinds(t *testing.T) {
 	p := Plugin{Manifest: Manifest{
 		Tools:   []ToolSpec{{Name: "t", Command: "x"}},
 		Process: &ProcessSpec{Command: "y"},
-		Boot:    &BootSpec{Entry: "index.html"},
 	}}
 	got := strings.Join(p.Kinds(), ",")
-	if got != "process,tools,boot" {
+	if got != "process,tools" {
 		t.Fatalf("Kinds() = %q", got)
 	}
 }

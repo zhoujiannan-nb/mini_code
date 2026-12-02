@@ -83,7 +83,7 @@ export function onEvent(m) {
             }
           }
         }
-        if (!wasCompacting) notifyTaskFinished(m);
+        if (!wasCompacting && !m.compact) notifyTaskFinished(m);
         loadSessions();
         return;
       }

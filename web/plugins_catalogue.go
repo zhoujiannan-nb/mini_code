@@ -104,19 +104,19 @@ var pluginCatalogueCache = struct {
 
 func (s *server) pluginCatalogueRepo() string {
 	if cfg := s.be.GetConfig(); cfg != nil {
-		b := cfg.BootAnim
-		b.Normalize()
-		return b.EffectiveRepo()
+		if r := strings.TrimSpace(cfg.PluginRepo); r != "" {
+			return r
+		}
 	}
-	return config.DefaultBootAnimRepo
+	return config.DefaultPluginRepo
 }
 
 func (s *server) remotePluginCatalogue() (*pluginCatalogueIndex, error) {
 	repo := s.pluginCatalogueRepo()
-	if !config.ValidBootAnimRepo(repo) {
+	if !config.ValidPluginRepo(repo) {
 		return nil, fmt.Errorf("插件仓库格式应为 owner/name,当前是 %q", repo)
 	}
-	url := bootAnimRawURL(repo, "main", "index.json")
+	url := pluginRawURL(repo, "main", "index.json")
 
 	pluginCatalogueCache.mu.Lock()
 	defer pluginCatalogueCache.mu.Unlock()
@@ -160,7 +160,7 @@ func fetchPluginCatalogue(url string) (*pluginCatalogueIndex, error) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&idx); err != nil {
 		return nil, fmt.Errorf("插件仓库的 index.json 解析失败: %v", err)
 	}
-	if !bootAnimRefRe.MatchString(idx.Ref) {
+	if !pluginRawRefRe.MatchString(idx.Ref) {
 		idx.Ref = "main"
 	}
 	if idx.Kinds == nil {
@@ -175,18 +175,10 @@ func catalogueKindCategory(kind string) string {
 		return plugin.CategoryProcess
 	case "tool", "tools", "mcp", "skill":
 		return plugin.CategoryTool
-	case "skin", "wallpaper", "pet", "anim", "boot-anim", "appearance", "theme":
+	case "skin", "wallpaper", "pet", "anim", "boot", "boot-anim", "appearance", "theme":
 		return plugin.CategoryAppearance
 	}
 	return plugin.CategoryAppearance
-}
-
-func catalogueKindIsBoot(kind string) bool {
-	switch strings.ToLower(kind) {
-	case "boot", "boot-anim":
-		return true
-	}
-	return false
 }
 
 func (s *server) handlePluginCatalog(w http.ResponseWriter, r *http.Request) {
@@ -224,7 +216,7 @@ func (s *server) handlePluginCatalog(w http.ResponseWriter, r *http.Request) {
 			} else {
 				category = catalogueKindCategory(kind)
 			}
-			if category == plugin.CategoryAppearance && !catalogueKindIsBoot(kind) {
+			if category == plugin.CategoryAppearance {
 				slog.Debug("plugin catalogue: hiding appearance-only entry", "kind", kind, "id", it.ID)
 				continue
 			}
@@ -291,8 +283,8 @@ func (s *server) handlePluginInstall(w http.ResponseWriter, r *http.Request) {
 	} else {
 		category = catalogueKindCategory(kind)
 	}
-	if category == plugin.CategoryAppearance && !catalogueKindIsBoot(kind) {
-		writeErr(w, http.StatusBadRequest, "皮肤/壁纸/界面类插件已下线,只支持开机动画、程序和工具插件")
+	if category == plugin.CategoryAppearance {
+		writeErr(w, http.StatusBadRequest, "皮肤/壁纸/界面/开机动画类插件已下线,只支持程序和工具插件")
 		return
 	}
 	root, err := plugin.DirPath()
@@ -300,7 +292,7 @@ func (s *server) handlePluginInstall(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	rawBase := bootAnimRawBase(s.pluginCatalogueRepo(), idx.Ref)
+	rawBase := pluginRawBase(s.pluginCatalogueRepo(), idx.Ref)
 	installed, err := installCatalogPlugin(root, rawBase, kind, item)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -438,7 +430,7 @@ func catalogueBundleRelPath(itemPath, p string) (string, error) {
 		return "", fmt.Errorf("插件文件路径不在插件目录内: %s", p)
 	}
 	name := strings.TrimPrefix(clean, prefix)
-	if name == "" || !bootAnimRelPathOK(name) {
+	if name == "" || !pluginRelPathOK(name) {
 		return "", fmt.Errorf("非法的插件文件路径: %s", p)
 	}
 	if _, ok := catalogueDownloadExtTypes[strings.ToLower(path.Ext(name))]; !ok {

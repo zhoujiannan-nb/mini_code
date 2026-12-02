@@ -11,7 +11,7 @@ input[type=range] { accent-color: var(--accent); }
 
 .btn, .icon-btn, .mode-btn, .compact-btn, .send-btn, .stop-btn, .tasks-btn,
 .plus-btn, .chip-btn, .new-btn, .nav-btn, .sh-btn, .set-close, .set-nav-item,
-.cb-copy, .task-stop, .mc-fetch, .model-inline-btn, .sess-item, .model-tile, .boot-tile {
+.cb-copy, .task-stop, .mc-fetch, .model-inline-btn, .sess-item, .model-tile {
   transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease),
               color var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
               transform var(--dur) var(--ease);

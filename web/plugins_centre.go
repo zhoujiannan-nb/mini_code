@@ -28,14 +28,7 @@ type pluginCentreInfo struct {
 	Dir         string   `json:"dir"`
 	Error string `json:"error,omitempty"`
 	Process *plugin.ProcState `json:"process,omitempty"`
-	Boot *bootInfo `json:"boot,omitempty"`
 	Source string `json:"source,omitempty"`
-}
-
-type bootInfo struct {
-	Entry      string `json:"entry"`
-	DurationMs int    `json:"duration_ms,omitempty"`
-	MaxMs      int    `json:"max_ms,omitempty"`
 }
 
 func (s *server) handlePluginCentreList(w http.ResponseWriter, r *http.Request) {
@@ -70,13 +63,6 @@ func (s *server) handlePluginCentreList(w http.ResponseWriter, r *http.Request) 
 		if p.Process != nil {
 			st := procs.StateOf(p)
 			info.Process = &st
-		}
-		if p.Boot != nil {
-			info.Boot = &bootInfo{
-				Entry:      p.BootEntryFile(),
-				DurationMs: p.Boot.DurationMs,
-				MaxMs:      p.Boot.MaxMs,
-			}
 		}
 		out = append(out, info)
 	}

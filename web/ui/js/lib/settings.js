@@ -53,91 +53,14 @@ export function fetchModels(baseUrl, apiKey) {
   });
 }
 
-export function bootPlaySettings() {
-  const p = getState().boot.play || {};
-  return {
-    enabled: !!p.enabled,
-    mode: p.mode || "session",
-    mute: !!p.mute,
-    theme: p.theme || "",
-  };
-}
-
-export async function bootLoadLocal(msg) {
-  try {
-    const r = await api(ROUTES.bootanim);
-    const boot = {
-      dir: r.dir || "",
-      legacyDir: r.legacy_dir || "",
-      themes: r.themes || [],
-      play: r.play || null,
-      picked: getState().boot.picked || "",
-    };
-    if (boot.play && boot.play.theme !== undefined) boot.picked = boot.play.theme || boot.picked;
-    if (boot.picked && !boot.themes.some((t) => t.id === boot.picked && !t.error)) boot.picked = "";
-    if (!boot.picked) {
-      const first = boot.themes.find((t) => !t.error);
-      if (first) boot.picked = first.id;
-    }
-    setState({ boot });
-    if (msg) toast(msg, "ok");
-  } catch (e) {
-    setState({ boot: { dir: "", legacyDir: "", themes: [], play: null, picked: "" } });
-    toast("读取开机动画失败:" + e.message, "err");
-  }
-}
-
-export async function bootSavePlay(patch, msg) {
-  try {
-    const r = await api(ROUTES.bootanim, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    if (r && r.play) setState((s) => ({ ...s, boot: { ...s.boot, play: r.play } }));
-    if (msg) toast(msg, "ok");
-  } catch (e) {
-    toast("保存失败:" + e.message, "err");
-  }
-  await bootLoadLocal();
-}
-
-export async function bootPick(id) {
-  setState((s) => ({ ...s, boot: { ...s.boot, picked: id } }));
-  await bootSavePlay({ theme: id, enabled: true }, "已设为开机动画");
-}
-export function bootSetEnabled(on) { return bootSavePlay({ enabled: !!on }, on ? "已启用" : "已关闭"); }
-export function bootSetMode(mode) { return bootSavePlay({ mode }, "播放时机已更新"); }
-export function bootSetMute(on) { return bootSavePlay({ mute: !!on }, on ? "已静音" : "已开启声音"); }
-
-export function bootPlay(t) {
-  const player = window.__mcBoot;
-  if (!player || !t || t.error) return false;
-  const play = bootPlaySettings();
-  const ok = player.play({
-    entry: "/bootanim/" + t.id + "/" + (t.entry || "index.html"),
-    mute: play.mute,
-    interactive: false,
-    durationMs: t.durationMs,
-    maxMs: t.maxMs,
-    minViewport: t.minViewport,
-  });
-  if (!ok) toast("这个动画播不了(入口文件缺失)", "err");
-  return ok;
-}
-export function bootPreview(id) {
-  bootPlay(getState().boot.themes.find((t) => t.id === id));
-}
-
 export const PLUGIN_CATEGORIES = [
   { key: "process", icon: "⚙️", title: "程序", hint: "mini_code 启动并保活的外部进程" },
   { key: "tool", icon: "🔧", title: "工具", hint: "追加给模型的工具" },
-  { key: "appearance", icon: "🎬", title: "开机动画", hint: "一段启动画面(沙箱 iframe)" },
 ];
 
 export function plCatMeta(cat) {
   return PLUGIN_CATEGORIES.find((c) => c.key === cat) ||
-    { key: cat || "appearance", icon: "🧩", title: cat || "其他", hint: "" };
+    { key: cat || "tool", icon: "🧩", title: cat || "其他", hint: "" };
 }
 
 export function pluginState() { return getState().plugins; }
@@ -149,7 +72,6 @@ export async function loadPluginCentre(msg) {
   try {
     const r = await api(ROUTES.plugins);
     patchPlugins({ list: r.plugins || [], dir: r.dir || getState().plugins.dir });
-    await bootLoadLocal();
     if (msg) toast(msg, "ok");
   } catch (e) {
     patchPlugins({ list: [], sel: "" });
