@@ -283,6 +283,44 @@ func TestMigrateMessageBlob(t *testing.T) {
 	}
 }
 
+func TestMigrateMessageBlobClearsStaleBlobWithExistingRows(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "agent.db")
+	store, err := NewSessionStore(dbPath)
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	rec := NewSessionRecord("stale", "build", "", "")
+	rec.Messages = []provider.Message{{Role: "user", Content: "fresh"}}
+	if err := store.Create(rec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	stale, _ := json.Marshal([]provider.Message{{Role: "user", Content: "ancient blob"}})
+	if _, err := store.db.Execute("UPDATE sessions SET messages = ? WHERE session_id = ?", string(stale), rec.SessionID); err != nil {
+		t.Fatalf("plant stale blob: %v", err)
+	}
+	store.Close()
+
+	store, err = NewSessionStore(dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	row, err := store.db.FetchOne("SELECT messages FROM sessions WHERE session_id = ?", rec.SessionID)
+	if err != nil || row == nil {
+		t.Fatalf("fetch row: %v", err)
+	}
+	if raw, _ := row["messages"].(string); raw != "[]" {
+		t.Fatalf("stale blob survived migration: %q", raw)
+	}
+	got, err := store.Get(rec.SessionID)
+	if err != nil || got == nil {
+		t.Fatalf("get: %v", err)
+	}
+	if len(got.Messages) != 1 || got.Messages[0].GetText() != "fresh" {
+		t.Fatalf("messages = %+v, want the per-row history untouched", got.Messages)
+	}
+}
+
 func TestGetByChannelKeyUsesPerMessageRows(t *testing.T) {
 	store, err := NewSessionStore(filepath.Join(t.TempDir(), "agent.db"))
 	if err != nil {

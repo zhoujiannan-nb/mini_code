@@ -171,7 +171,7 @@ func (s *SessionStore) migrateMessageBlob() {
 	rows, err := s.db.FetchAll(`SELECT session_id, messages FROM sessions
 		WHERE COALESCE(messages, '') NOT IN ('', '[]')
 		AND session_id NOT IN (SELECT DISTINCT session_id FROM session_message)`)
-	if err != nil || len(rows) == 0 {
+	if err != nil {
 		return
 	}
 	now := time.Now().Format(time.RFC3339Nano)
@@ -205,7 +205,8 @@ func (s *SessionStore) migrateMessageBlob() {
 		migrated++
 	}
 	if _, err := s.db.Execute(`UPDATE sessions SET messages = '[]'
-		WHERE session_id IN (SELECT DISTINCT session_id FROM session_message)`); err != nil {
+		WHERE COALESCE(messages, '') NOT IN ('', '[]')
+		AND session_id IN (SELECT DISTINCT session_id FROM session_message)`); err != nil {
 		slog.Warn("message blob cleanup failed", "err", err)
 	}
 	if migrated > 0 {
