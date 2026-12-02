@@ -70,7 +70,7 @@ export const initialState = {
   superDrawer: null,     
   boot: { dir: "", legacyDir: "", themes: [], play: null, picked: "" },
   plugins: {
-    list: [], dir: "", slots: [], catalog: [], catalogMsg: "", repo: "",
+    list: [], dir: "", catalog: [], catalogMsg: "", repo: "",
     tab: "installed", filter: "", catalogKind: "", busy: null, sel: "", mSel: "",
   },
 };

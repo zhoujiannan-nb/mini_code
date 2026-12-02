@@ -48,19 +48,12 @@ func pluginMakePrompt(kind, dir string) string {
 		b.WriteString("5. 不要和内置工具重名(read_file / write_file / exec / search / task…),重名会被忽略;\n")
 		b.WriteString("6. 插件 id 只能用小写字母、数字、减号,且必须和目录名一致。\n\n")
 	default:
-		b.WriteString("类型:**外观类**(第三类)—— 皮肤、壁纸、槽位、动画。**不需要写 JavaScript**,也不需要编译。\n\n")
+		b.WriteString("类型:**开机动画**(第三类)—— 一段启动画面。**只能做开机动画**:改界面外观的插件已经下线,不要写 styles / wallpaper / ui 字段。\n\n")
 		b.WriteString("要求:\n")
 		b.WriteString("1. 在 `" + dir + "\\<插件id>\\` 下建好目录,写一个 `plugin.json`;\n")
-		b.WriteString("2. `kind` 为 `\"appearance\"`,可用字段:\n")
-		b.WriteString("   - `styles: [\"skin.css\"]` —— CSS,注入在内置样式之后,可覆盖一切;\n")
-		b.WriteString("   - `wallpaper: \"bg.webp\"` —— 铺在消息区的背景图;\n")
-		b.WriteString("   - `ui.accent: \"#ff7500\"` —— 只换强调色,不用写 CSS;\n")
-		b.WriteString("   - `ui.slots` —— 往页面指定位置塞一段 HTML,可用 slot:" + strings.Join(plugin.SlotNames(), " / ") + ";\n")
-		b.WriteString("   - `ui.motion` —— 把事件(send/reply/error/tool/session)绑定到皮肤里定义的 CSS 动画名;\n")
-		b.WriteString("   - `boot: {\"entry\": \"index.html\", \"durationMs\": 8000}` —— 开机动画。" +
-			"声明了它,这个插件同时就是一段启动画面:入口是插件目录里的 HTML,可以带自己的 css/js/音频。\n")
-		b.WriteString("3. **一般资产不允放 .js**,资产路由会拒绝;唯一的例外是 `boot` 声明的开机动画 —— " +
-			"它的文件走 `/bootanim/<id>/…`,跑在沙箱 iframe 里(sandbox 只有 allow-scripts,没有同源),\n")
+		b.WriteString("2. `kind` 为 `\"appearance\"`,核心字段是 `boot: {\"entry\": \"index.html\", \"durationMs\": 8000}` —— " +
+			"入口是插件目录里的 HTML,可以带自己的 css/js/音频;\n")
+		b.WriteString("3. 动画文件走 `/bootanim/<id>/…`,跑在沙箱 iframe 里(sandbox 只有 allow-scripts,没有同源),\n")
 		b.WriteString("   所以它能动画、能出声,但读不到本应用的存储、也调不到本应用的接口(CSP connect-src 'none');\n")
 		b.WriteString("   主题和宿主说话只能用 `parent.postMessage({mc:'boot-anim', type:'ready|step|handoff|done'}, '*')`,必须自己兜住超时;\n")
 		b.WriteString("4. 颜色请用 CSS 变量和 `prefers-color-scheme`,同时兼容浅色和深色;\n")

@@ -36,11 +36,7 @@ type Manifest struct {
 
 	Tools     []ToolSpec    `json:"tools,omitempty"`
 	Process   *ProcessSpec  `json:"process,omitempty"`
-	Styles    []string      `json:"styles,omitempty"`
-	Wallpaper string        `json:"wallpaper,omitempty"`
-	UI *UISpec `json:"ui,omitempty"`
 	Boot *BootSpec `json:"boot,omitempty"`
-	Panels []PanelSpec `json:"panels,omitempty"`
 }
 
 const (
@@ -55,7 +51,7 @@ func (p Plugin) Category() string {
 		return CategoryProcess
 	case CategoryTool, "tools", "mcp", "skill":
 		return CategoryTool
-	case CategoryAppearance, "ui", "skin", "theme":
+	case CategoryAppearance, "ui", "skin", "theme", "boot", "boot-anim":
 		return CategoryAppearance
 	}
 	if p.Process != nil {
@@ -63,6 +59,9 @@ func (p Plugin) Category() string {
 	}
 	if len(p.Tools) > 0 {
 		return CategoryTool
+	}
+	if p.Boot != nil {
+		return CategoryAppearance
 	}
 	return CategoryAppearance
 }
@@ -83,23 +82,6 @@ func (p Plugin) Kinds() []string {
 	}
 	if len(p.Manifest.Tools) > 0 {
 		kinds = append(kinds, "tools")
-	}
-	if len(p.Styles) > 0 {
-		kinds = append(kinds, "skin")
-	}
-	if p.Wallpaper != "" {
-		kinds = append(kinds, "wallpaper")
-	}
-	if p.UI != nil {
-		if len(p.UI.Slots) > 0 {
-			kinds = append(kinds, "slots")
-		}
-		if len(p.UI.Motion) > 0 {
-			kinds = append(kinds, "motion")
-		}
-		if p.UI.Accent != "" {
-			kinds = append(kinds, "accent")
-		}
 	}
 	if p.Boot != nil {
 		kinds = append(kinds, "boot")
@@ -213,19 +195,8 @@ func (p Plugin) validate() error {
 			t.Description = "Plugin tool " + t.Name
 		}
 	}
-	if err := p.validateUI(); err != nil {
-		return err
-	}
 	if err := p.validateBoot(); err != nil {
 		return err
-	}
-	for _, rel := range append(append([]string{}, p.Styles...), p.Wallpaper) {
-		if rel == "" {
-			continue
-		}
-		if _, err := p.FilePath(rel); err != nil {
-			return err
-		}
 	}
 	if p.Process != nil {
 		if strings.TrimSpace(p.Process.Command) == "" {

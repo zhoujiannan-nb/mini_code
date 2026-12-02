@@ -132,7 +132,7 @@ export function bootPreview(id) {
 export const PLUGIN_CATEGORIES = [
   { key: "process", icon: "⚙️", title: "程序", hint: "mini_code 启动并保活的外部进程" },
   { key: "tool", icon: "🔧", title: "工具", hint: "追加给模型的工具" },
-  { key: "appearance", icon: "🎨", title: "外观", hint: "皮肤 / 壁纸 / 插槽 / 动画 / 开机画面" },
+  { key: "appearance", icon: "🎬", title: "开机动画", hint: "一段启动画面(沙箱 iframe)" },
 ];
 
 export function plCatMeta(cat) {
@@ -148,7 +148,7 @@ function patchPlugins(patch) {
 export async function loadPluginCentre(msg) {
   try {
     const r = await api(ROUTES.plugins);
-    patchPlugins({ list: r.plugins || [], dir: r.dir || getState().plugins.dir, slots: r.slots || [] });
+    patchPlugins({ list: r.plugins || [], dir: r.dir || getState().plugins.dir });
     await bootLoadLocal();
     if (msg) toast(msg, "ok");
   } catch (e) {
@@ -177,7 +177,7 @@ export async function plToggle(id, on) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: on }),
     });
-    await loadPluginCentre(on ? "已启用,刷新页面后外观全生效" : "已停用");
+    await loadPluginCentre(on ? "已启用" : "已停用");
   } catch (e) {
     toast("操作失败:" + e.message, "err");
     await loadPluginCentre();

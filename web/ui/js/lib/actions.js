@@ -2,7 +2,6 @@ import { api, postJSON, ROUTES } from "./api.js";
 import { getState, setState, update, dispatch, toast } from "./store.js";
 import { historyRows } from "./transcript.js";
 import { nav } from "./nav.js";
-import { mcEmit } from "./plugin-runtime.js";
 
 export const LS_SESSION_KEY = "mini_code.current_session";
 export const LS_WORKER_KEY = "mini_code.worker";
@@ -121,7 +120,6 @@ export function resetToNew() {
 }
 
 export async function selectSession(id) {
-  mcEmit("session");
   setState({ current: id, live: null, pending: null, jumpTick: getState().jumpTick + 1 });
   try {
     const data = await api(ROUTES.session(id));
@@ -389,7 +387,6 @@ export async function send(text, images) {
   if ((!text && images.length === 0) || state.running) return false;
   const st = state;
   dispatch({ type: "userMessage", text, images });
-  mcEmit("send");
   setState({ sending: true });
   clearTimeout(sendingTimer);
   sendingTimer = setTimeout(() => setState({ sending: false }), 8000);
@@ -467,7 +464,6 @@ export async function sendSteer(text) {
   const st = getState();
   if (!text || !st.current) return false;
   dispatch({ type: "userMessage", text, images: [] });
-  mcEmit("send");
   try {
     const r = await api(ROUTES.messages, {
       method: "POST",

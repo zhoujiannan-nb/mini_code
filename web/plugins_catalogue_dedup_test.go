@@ -61,9 +61,9 @@ func TestCatalogueDeduplicatesAliasBuckets(t *testing.T) {
 	if got := payload.Entries[0]; got.ID != "mc-test" || got.Category != "appearance" {
 		t.Errorf("kept the wrong entry: %+v", got)
 	}
-	if kind := payload.Entries[0].Kind; kind != "appearance" {
-		t.Errorf("kept the alias bucket %q, want appearance (buckets are sorted, "+
-			"so appearance wins)", kind)
+	if kind := payload.Entries[0].Kind; kind != "boot-anim" {
+		t.Errorf("kept the alias bucket %q, want boot-anim (the appearance-only bucket is hidden, "+
+			"the boot bucket survives)", kind)
 	}
 }
 
@@ -73,6 +73,8 @@ func TestCatalogueKeepsDistinctPluginsAcrossBuckets(t *testing.T) {
 	idx := `{"schema":1,"repo":"x/y","ref":"main","kinds":{
 	          "appearance":[{"id":"skin-a","name":"A","version":"1.0.0","path":"skin/skin-a",
 	                         "files":[{"path":"skin/skin-a/plugin.json","size":2,"sha256":"00"}]}],
+	          "boot-anim":[{"id":"boot-c","name":"C","version":"1.0.0","path":"boot-anim/boot-c",
+	                         "files":[{"path":"boot-anim/boot-c/plugin.json","size":2,"sha256":"00"}]}],
 	          "tool":[{"id":"web-b","name":"B","version":"1.0.0","path":"tool/web-b",
 	                   "files":[{"path":"tool/web-b/plugin.json","size":2,"sha256":"00"}]}]
 	        }}`
@@ -93,9 +95,12 @@ func TestCatalogueKeepsDistinctPluginsAcrossBuckets(t *testing.T) {
 	defer s.Close()
 
 	_, body := doJSON(t, "GET", s.URL+"/api/plugins/catalog", "")
-	for _, want := range []string{"skin-a", "web-b"} {
+	for _, want := range []string{"boot-c", "web-b"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("catalogue lost %q: %s", want, body)
 		}
+	}
+	if strings.Contains(body, "skin-a") {
+		t.Errorf("an appearance-only skin must be hidden from the catalogue: %s", body)
 	}
 }

@@ -57,113 +57,53 @@ func TestPluginAssetsNotInjectedWithoutPlugins(t *testing.T) {
 	}
 }
 
-func TestPluginAssetsInjected(t *testing.T) {
+func TestPluginUIFieldsNoLongerReachThePage(t *testing.T) {
 	home := pluginHome(t)
-	installPlugin(t, home, "skin", `{"id":"skin","styles":["skin.css"],"wallpaper":"bg.webp"}`,
-		map[string]string{"skin.css": "body{}", "bg.webp": "fake"})
+	installPlugin(t, home, "skin", `{"id":"skin","styles":["skin.css"],"wallpaper":"bg.webp",
+		"ui":{"accent":"#ff7500","slots":[{"slot":"composer-bar","html":"bar.html"}],
+		"motion":[{"event":"send","class":"mc-shake"}]}}`,
+		map[string]string{"skin.css": "body{}", "bg.webp": "fake", "bar.html": "<b>hi</b>"})
 
 	page, err := embeddedPage()
 	if err != nil {
 		t.Fatalf("embeddedPage: %v", err)
 	}
 	got := injectPluginAssets(page)
-	if !strings.Contains(got, `<link rel="stylesheet" href="/plugins/skin/skin.css">`) {
-		t.Fatalf("skin stylesheet not injected:\n%s", got)
-	}
-	if !strings.Contains(got, `/plugins/skin/bg.webp`) {
-		t.Fatal("wallpaper not injected")
-	}
-	if !strings.Contains(got, "background-size:cover") {
-		t.Error("wallpaper is not sized with cover")
-	}
-	if !strings.Contains(got, "background-repeat:no-repeat") {
-		t.Error("wallpaper would tile (background-repeat:no-repeat missing)")
-	}
 	if strings.Contains(got, pluginAssetsMarker) {
 		t.Fatal("marker was not replaced")
 	}
-	if strings.Index(got, "/css/layers.css") > strings.Index(got, "/plugins/skin/skin.css") {
-		t.Fatal("plugin skin was injected before the built-in stylesheets")
+	for _, unwanted := range []string{
+		"/plugins/skin/skin.css", "bg.webp", "mc-plugin-wallpaper",
+		"mc-plugin-accent", "--accent:#ff7500", "mc-slot", "bar.html", "mc-plugin-ui",
+	} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("plugin UI mechanism still reaches the page (%q)", unwanted)
+		}
 	}
 }
 
-func TestPluginAssetRouteServes(t *testing.T) {
+func TestPluginAssetRouteIsGone(t *testing.T) {
 	home := pluginHome(t)
 	installPlugin(t, home, "skin", `{"id":"skin","styles":["skin.css"]}`, map[string]string{
-		"skin.css":   "body{--x:1}",
-		"evil.html":  "<script>alert(1)</script>",
-		"notes.txt":  "plain",
-		"../outside": "nope",
-		"sub/in.css": "body{}",
+		"skin.css": "body{--x:1}",
 	})
-	be := newTestBackend(t)
-	srv := httptest.NewServer(NewServer(be))
+	srv := httptest.NewServer(NewServer(newTestBackend(t)))
 	defer srv.Close()
 
-	get := func(p string) (int, string, string) {
+	for _, p := range []string{
+		"/plugins/skin/skin.css",
+		"/plugins/skin/bar.html",
+		"/plugins/skin/",
+	} {
 		resp, err := http.Get(srv.URL + p)
 		if err != nil {
 			t.Fatalf("GET %s: %v", p, err)
 		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, resp.Header.Get("Content-Type"), string(b)
-	}
-
-	code, ct, body := get("/plugins/skin/skin.css")
-	if code != 200 || !strings.Contains(ct, "text/css") || !strings.Contains(body, "--x:1") {
-		t.Fatalf("css: code=%d ct=%q body=%q", code, ct, body)
-	}
-	code, _, _ = get("/plugins/skin/sub/in.css")
-	if code != 200 {
-		t.Errorf("nested css: code = %d, want 200", code)
-	}
-	code, _, _ = get("/plugins/skin/missing.css")
-	if code != 404 {
-		t.Errorf("missing file: code = %d, want 404", code)
-	}
-	for _, p := range []string{"/plugins/skin/evil.html", "/plugins/skin/notes.txt"} {
-		code, _, _ = get(p)
-		if code != 403 {
-			t.Errorf("%s: code = %d, want 403", p, code)
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == 200 {
+			t.Errorf("%s must not be served anymore, got 200", p)
 		}
-	}
-	for _, p := range []string{
-		"/plugins/skin/%2e%2e/skin.css",
-		"/plugins/skin/%2e%2e%2fskin.css",
-		"/plugins/nope/skin.css",
-		"/plugins/../skin.css",
-		"/plugins/skin/",
-		"/plugins/",
-		"/plugins/skin",
-	} {
-		code, _, _ = get(p)
-		if code == 200 {
-			t.Errorf("%s must not be served", p)
-		}
-	}
-}
-
-func TestPluginAssetHeaders(t *testing.T) {
-	home := pluginHome(t)
-	installPlugin(t, home, "skin", `{"id":"skin","styles":["skin.css"]}`, map[string]string{"skin.css": "body{}"})
-	srv := httptest.NewServer(NewServer(newTestBackend(t)))
-	defer srv.Close()
-
-	resp, err := http.Get(srv.URL + "/plugins/skin/skin.css")
-	if err != nil {
-		t.Fatalf("GET: %v", err)
-	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-	if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
-	}
-	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
-		t.Errorf("Cache-Control = %q, want no-store", got)
-	}
-	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
-		t.Errorf("CSP = %q, want a locked-down default-src", csp)
 	}
 }
 
@@ -188,7 +128,7 @@ func TestPluginsListAPI(t *testing.T) {
 	}
 	b, _ := io.ReadAll(resp.Body)
 	body := string(b)
-	for _, want := range []string{`"a-tools"`, `"b-skin"`, `"A Tools"`, `"2.0.0"`, `"a_tool"`, `"z_tool"`, `"skin"`} {
+	for _, want := range []string{`"a-tools"`, `"b-skin"`, `"A Tools"`, `"2.0.0"`, `"a_tool"`, `"z_tool"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/api/plugins is missing %s\n%s", want, body)
 		}
@@ -207,73 +147,7 @@ func TestPluginsListAPI(t *testing.T) {
 	}
 }
 
-func TestPluginPageServesAssets(t *testing.T) {
-	home := pluginHome(t)
-	installPlugin(t, home, "skin", `{"id":"skin","styles":["skin.css"]}`, map[string]string{"skin.css": "body{}"})
-	srv := httptest.NewServer(NewServer(newTestBackend(t)))
-	defer srv.Close()
-
-	resp, err := http.Get(srv.URL + "/")
-	if err != nil {
-		t.Fatalf("GET /: %v", err)
-	}
-	b, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if !strings.Contains(string(b), "/plugins/skin/skin.css") {
-		t.Fatal("the served page does not reference the plugin stylesheet")
-	}
-	resp, err = http.Get(srv.URL + "/plugins/skin/skin.css")
-	if err != nil {
-		t.Fatalf("GET plugin css: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("plugin css status = %d, want 200", resp.StatusCode)
-	}
-}
-
-func TestDeclaredSlotHTMLIsServed(t *testing.T) {
-	home := pluginHome(t)
-	installPlugin(t, home, "bar", `{"id":"bar","ui":{"slots":[{"slot":"composer-bar","html":"bar.html"}]}}`,
-		map[string]string{
-			"bar.html":     `<b onclick="alert(1)">hi</b>`,
-			"undeclared.html": "<script>alert(1)</script>",
-		})
-	srv := httptest.NewServer(NewServer(newTestBackend(t)))
-	defer srv.Close()
-
-	resp, err := http.Get(srv.URL + "/plugins/bar/bar.html")
-	if err != nil {
-		t.Fatalf("GET: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("declared slot html status = %d, want 200", resp.StatusCode)
-	}
-	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
-		t.Errorf("Content-Type = %q", ct)
-	}
-	if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Errorf("nosniff missing: %q", got)
-	}
-	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
-		t.Errorf("CSP = %q, want default-src 'none'", csp)
-	}
-	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
-		t.Errorf("Cache-Control = %q, want no-store", got)
-	}
-
-	resp2, err := http.Get(srv.URL + "/plugins/bar/undeclared.html")
-	if err != nil {
-		t.Fatalf("GET undeclared: %v", err)
-	}
-	defer resp2.Body.Close()
-	if resp2.StatusCode != 403 {
-		t.Errorf("undeclared html status = %d, want 403", resp2.StatusCode)
-	}
-}
-
-func TestValidPluginIDAndRelPath(t *testing.T) {
+func TestValidPluginID(t *testing.T) {
 	for _, s := range []string{"a", "a-b", "abc123", "0x"} {
 		if !validPluginID(s) {
 			t.Errorf("validPluginID(%q) = false, want true", s)
@@ -282,16 +156,6 @@ func TestValidPluginIDAndRelPath(t *testing.T) {
 	for _, s := range []string{"", "-a", "A", "a_b", "a/b", "../a", "a b", strings.Repeat("a", 65)} {
 		if validPluginID(s) {
 			t.Errorf("validPluginID(%q) = true, want false", s)
-		}
-	}
-	for _, s := range []string{"a.css", "sub/a.css"} {
-		if !pluginRelPathOK(s) {
-			t.Errorf("pluginRelPathOK(%q) = false, want true", s)
-		}
-	}
-	for _, s := range []string{"", "..", "../a", "a/../b", "/a.css", "a\\b.css", "a.css?x=1", "./a.css", "a//b.css"} {
-		if pluginRelPathOK(s) {
-			t.Errorf("pluginRelPathOK(%q) = true, want false", s)
 		}
 	}
 }

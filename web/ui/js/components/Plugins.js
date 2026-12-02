@@ -41,7 +41,7 @@ function MakeBox() {
       <div class="pl-make-row">
         ${[["process", "⚙️", "程序插件", "启动外部 exe / python 服务,可暴露给模型查状态"],
            ["tool", "🔧", "工具插件", "给模型追加一个工具(像网页搜索那样)"],
-           ["appearance", "🎨", "外观插件", "皮肤 / 壁纸 / 插槽 / 动画 / 开机画面"]].map(([kind, icon, name, hint]) => html`
+           ["appearance", "🎬", "开机动画", "一段启动画面(沙箱 iframe,可带声音)"]].map(([kind, icon, name, hint]) => html`
           <button class="pl-make-btn" data-make=${kind} key=${kind} onClick=${() => plMakePlugin(kind)}>
             <span class="pm-icon">${icon}</span>
             <span class="pm-name">${name}</span>
@@ -121,13 +121,6 @@ function InstalledDetail() {
   }
 
   const caps = [];
-  if (p.ui) {
-    if (p.ui.slots && p.ui.slots.length) caps.push(["插槽", p.ui.slots.join(" / ")]);
-    if (p.ui.motion && p.ui.motion.length) caps.push(["动效", p.ui.motion.join(" / ")]);
-    if (p.ui.accent) caps.push(["强调色", p.ui.accent]);
-  }
-  if (p.has_styles) caps.push(["皮肤", "CSS 注入"]);
-  if (p.has_wallpaper) caps.push(["壁纸", "有"]);
   if (p.boot) caps.push(["开机动画", (p.boot.entry || "index.html") +
     (p.boot.duration_ms ? " · " + (Math.round(p.boot.duration_ms / 100) / 10) + " 秒" : "")]);
   if (p.tools && p.tools.length) caps.push(["工具", p.tools.join(", ")]);

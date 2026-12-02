@@ -70,7 +70,7 @@
    --r-md: 12px;
    --r-lg: 16px;
    --r-xl: 18px;
-   --ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei",
+   --ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei",
          "PingFang SC", "Noto Sans CJK SC", sans-serif;
    --mono: "JetBrains Mono", Consolas, ui-monospace,
            "Microsoft YaHei UI", "Microsoft YaHei", monospace;
@@ -80,7 +80,7 @@
    --msg-text: 14.5px;
    --pad-x: 20px;
    --gap-msg: 12px;
-   --lh-text: 1.7;
+   --lh-text: 1.78;
    --aside-w: 264px;     
    --head-h: 44px;
    --col-w: clamp(620px, 92%, 880px);
@@ -99,11 +99,11 @@
     --glow2: transparent;
     --border: rgba(255,255,255,.09);
     --border2: rgba(255,255,255,.17);
-    --text: #a9b7c6;
-    --text2: #99a2ac;
-    --text3: #7a8288;   
-    --title: #c8cdd2;
-    --title2: #b4bbc2;
+    --text: #c9d2dc;
+    --text2: #adb6bf;
+    --text3: #949ca5;   
+    --title: #e8ecf1;
+    --title2: #d3d9df;
     --accent: #6aa6ff;
     --accent-btn: #3b74d8;
     --accent-btn-h: #4d84e2;
@@ -150,6 +150,7 @@
     --grad: linear-gradient(180deg, #f4f4f1, #e2e2de);
     --grad-h: linear-gradient(180deg, #ffffff, #ececea);
     --hairline: rgba(255,255,255,.05);
+    --lh-text: 1.85;
   }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 * { scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; }
@@ -173,6 +174,25 @@ body {
     var(--bg);
   display: flex; flex-direction: column; height: 100vh; overflow: hidden;
 }
+html[data-theme="dark"] body {
+  font-weight: 450;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+html[data-theme="dark"] .m-text,
+html[data-theme="dark"] .md,
+html[data-theme="dark"] .composer textarea { letter-spacing: .012em; }
+html[data-theme="dark"] .md h1, html[data-theme="dark"] .md h2,
+html[data-theme="dark"] .md h3, html[data-theme="dark"] .md h4,
+html[data-theme="dark"] .md h5, html[data-theme="dark"] .md h6,
+html[data-theme="dark"] .sess-title,
+html[data-theme="dark"] .chat-head .title,
+html[data-theme="dark"] .logo { letter-spacing: 0; }
+html[data-theme="dark"] .sec-head,
+html[data-theme="dark"] .wk-label,
+html[data-theme="dark"] .sess-meta,
+html[data-theme="dark"] .hint { font-weight: 500; }
 
 header {
   flex: 0 0 auto; display: flex; align-items: center; gap: 12px;

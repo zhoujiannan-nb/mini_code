@@ -76,10 +76,10 @@ func TestLoadRejectsBadToolName(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsEscapingPath(t *testing.T) {
+func TestLoadRejectsEscapingBootEntry(t *testing.T) {
 	home := setHome(t)
-	for _, rel := range []string{"../outside.css", "/etc/passwd", `C:\Windows\win.ini`} {
-		writePlugin(t, home, "esc", `{"id":"esc","styles":["`+strings.ReplaceAll(rel, `\`, `\\`)+`"]}`, nil)
+	for _, rel := range []string{"../outside.html", "/etc/passwd", `C:\Windows\win.ini`} {
+		writePlugin(t, home, "esc", `{"id":"esc","boot":{"entry":"`+strings.ReplaceAll(rel, `\`, `\\`)+`"}}`, nil)
 		if got := Load(); len(got) != 0 {
 			t.Fatalf("path %q must be rejected, got %+v", rel, got)
 		}
@@ -150,12 +150,26 @@ func TestToolExecuteReportsFailure(t *testing.T) {
 
 func TestKinds(t *testing.T) {
 	p := Plugin{Manifest: Manifest{
-		Tools:     []ToolSpec{{Name: "t", Command: "x"}},
-		Styles:    []string{"a.css"},
-		Wallpaper: "w.webp",
+		Tools:   []ToolSpec{{Name: "t", Command: "x"}},
+		Process: &ProcessSpec{Command: "y"},
+		Boot:    &BootSpec{Entry: "index.html"},
 	}}
 	got := strings.Join(p.Kinds(), ",")
-	if got != "tools,skin,wallpaper" {
+	if got != "process,tools,boot" {
 		t.Fatalf("Kinds() = %q", got)
+	}
+}
+
+func TestLegacyUIFieldsAreIgnored(t *testing.T) {
+	home := setHome(t)
+	writePlugin(t, home, "old-skin", `{"id":"old-skin","styles":["s.css"],"wallpaper":"w.webp",
+		"ui":{"accent":"#ff7500","slots":[{"slot":"composer-bar","html":"x.html"}]}}`,
+		map[string]string{"s.css": "body{}", "w.webp": "x", "x.html": "<b>x</b>"})
+	ps := Load()
+	if len(ps) != 1 {
+		t.Fatalf("a legacy skin manifest must still load (fields ignored), got %d plugins", len(ps))
+	}
+	if len(ps[0].Kinds()) != 0 {
+		t.Fatalf("legacy UI fields must not produce kinds: %v", ps[0].Kinds())
 	}
 }

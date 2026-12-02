@@ -28,18 +28,8 @@ type pluginCentreInfo struct {
 	Dir         string   `json:"dir"`
 	Error string `json:"error,omitempty"`
 	Process *plugin.ProcState `json:"process,omitempty"`
-	UI *uiInfo `json:"ui,omitempty"`
 	Boot *bootInfo `json:"boot,omitempty"`
-	HasStyles    bool `json:"has_styles,omitempty"`
-	HasWallpaper bool `json:"has_wallpaper,omitempty"`
 	Source string `json:"source,omitempty"`
-	Accent string `json:"accent,omitempty"`
-}
-
-type uiInfo struct {
-	Slots  []string `json:"slots,omitempty"`
-	Motion []string `json:"motion,omitempty"`
-	Accent string   `json:"accent,omitempty"`
 }
 
 type bootInfo struct {
@@ -65,8 +55,6 @@ func (s *server) handlePluginCentreList(w http.ResponseWriter, r *http.Request) 
 			Reason:      p.ReasonOff(),
 			Dir:          p.Dir,
 			Error:        p.LoadError,
-			HasStyles:    len(p.Styles) > 0,
-			HasWallpaper: p.Wallpaper != "",
 			Source:       p.Source,
 		}
 		if info.Kinds == nil {
@@ -83,19 +71,6 @@ func (s *server) handlePluginCentreList(w http.ResponseWriter, r *http.Request) 
 			st := procs.StateOf(p)
 			info.Process = &st
 		}
-		if p.UI != nil {
-			ui := &uiInfo{Accent: p.UI.Accent}
-			for _, sl := range p.UI.Slots {
-				ui.Slots = append(ui.Slots, sl.Slot)
-			}
-			for _, mo := range p.UI.Motion {
-				ui.Motion = append(ui.Motion, mo.Event)
-			}
-			info.UI = ui
-			if info.Accent == "" {
-				info.Accent = p.UI.Accent
-			}
-		}
 		if p.Boot != nil {
 			info.Boot = &bootInfo{
 				Entry:      p.BootEntryFile(),
@@ -109,7 +84,6 @@ func (s *server) handlePluginCentreList(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"plugins": out,
 		"dir":     dir,
-		"slots": plugin.SlotNames(),
 	})
 }
 

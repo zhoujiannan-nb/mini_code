@@ -181,6 +181,14 @@ func catalogueKindCategory(kind string) string {
 	return plugin.CategoryAppearance
 }
 
+func catalogueKindIsBoot(kind string) bool {
+	switch strings.ToLower(kind) {
+	case "boot", "boot-anim":
+		return true
+	}
+	return false
+}
+
 func (s *server) handlePluginCatalog(w http.ResponseWriter, r *http.Request) {
 	idx, err := s.remotePluginCatalogue()
 	if err != nil {
@@ -210,18 +218,22 @@ func (s *server) handlePluginCatalog(w http.ResponseWriter, r *http.Request) {
 				slog.Debug("plugin catalogue: deduplicated entry", "kind", kind, "id", it.ID)
 				continue
 			}
-			seen[it.ID] = true
-			var total int64
-			for _, f := range it.Files {
-				total += f.Size
-			}
-			cur, installed := have[it.ID]
 			category := plugin.CategoryAppearance
 			if it.Category != "" {
 				category = it.Category
 			} else {
 				category = catalogueKindCategory(kind)
 			}
+			if category == plugin.CategoryAppearance && !catalogueKindIsBoot(kind) {
+				slog.Debug("plugin catalogue: hiding appearance-only entry", "kind", kind, "id", it.ID)
+				continue
+			}
+			seen[it.ID] = true
+			var total int64
+			for _, f := range it.Files {
+				total += f.Size
+			}
+			cur, installed := have[it.ID]
 			entries = append(entries, catalogueEntry{
 				ID:          it.ID,
 				Name:        util.FirstNonEmpty(it.Name, it.ID),
@@ -271,6 +283,16 @@ func (s *server) handlePluginInstall(w http.ResponseWriter, r *http.Request) {
 	item, kind := findCatalogueItem(idx, req.ID, req.Kind)
 	if item == nil {
 		writeErr(w, http.StatusNotFound, "插件仓库里没有这个插件")
+		return
+	}
+	category := plugin.CategoryAppearance
+	if item.Category != "" {
+		category = item.Category
+	} else {
+		category = catalogueKindCategory(kind)
+	}
+	if category == plugin.CategoryAppearance && !catalogueKindIsBoot(kind) {
+		writeErr(w, http.StatusBadRequest, "皮肤/壁纸/界面类插件已下线,只支持开机动画、程序和工具插件")
 		return
 	}
 	root, err := plugin.DirPath()
@@ -426,11 +448,10 @@ func catalogueBundleRelPath(itemPath, p string) (string, error) {
 }
 
 var catalogueDownloadExtTypes = func() map[string]bool {
-	out := make(map[string]bool, len(pluginAssetExtTypes)+10)
-	for ext := range pluginAssetExtTypes {
-		out[ext] = true
-	}
-	for _, ext := range []string{".js", ".mjs", ".json", ".md", ".py", ".sh",
+	out := make(map[string]bool, 24)
+	for _, ext := range []string{".css", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif",
+		".woff2", ".woff", ".ttf", ".otf", ".html", ".htm",
+		".js", ".mjs", ".json", ".md", ".py", ".sh",
 		".mp3", ".ogg", ".wav", ".ico"} {
 		out[ext] = true
 	}

@@ -89,27 +89,32 @@ func TestExampleProcessDemoIsSelfContained(t *testing.T) {
 	}
 }
 
-func TestExampleSlotHTMLReferencesDeclaredFile(t *testing.T) {
-	dir := filepath.Join(examplesRoot(), "skin-aurora")
-	p, err := LoadDir(dir, "skin-aurora")
+func TestExampleBootAnimDeclaresEntry(t *testing.T) {
+	entries, err := os.ReadDir(examplesRoot())
 	if err != nil {
-		t.Skipf("no appearance example: %v", err)
+		t.Skipf("no examples directory: %v", err)
 	}
-	if p.UI == nil || len(p.UI.Slots) != 1 {
-		t.Fatal("the appearance example should declare exactly one slot")
+	var seen int
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		p, err := LoadDir(filepath.Join(examplesRoot(), e.Name()), e.Name())
+		if err != nil || p.Boot == nil {
+			continue
+		}
+		seen++
+		entry := p.BootEntryFile()
+		full, err := p.FilePath(entry)
+		if err != nil {
+			t.Errorf("boot entry path: %v", err)
+			continue
+		}
+		if _, err := os.Stat(full); err != nil {
+			t.Errorf("boot entry %q is missing on disk", entry)
+		}
 	}
-	sl := p.UI.Slots[0]
-	if !p.DeclaresSlotHTML(sl.HTML) {
-		t.Errorf("DeclaresSlotHTML(%q) = false", sl.HTML)
-	}
-	if p.DeclaresSlotHTML("bar2.html") {
-		t.Error("an undeclared html file must not be servable")
-	}
-	full, err := p.FilePath(sl.HTML)
-	if err != nil {
-		t.Fatalf("slot html path: %v", err)
-	}
-	if _, err := os.Stat(full); err != nil {
-		t.Errorf("slot html %q is missing on disk", sl.HTML)
+	if seen == 0 {
+		t.Skip("no boot-anim example shipped")
 	}
 }

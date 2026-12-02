@@ -11,7 +11,6 @@ import {
 } from "../lib/actions.js";
 import { connectEvents, disconnectEvents } from "../lib/sse.js";
 import { bindMarkdownLinks } from "../lib/markdown.js";
-import { pluginRuntimeInit } from "../lib/plugin-runtime.js";
 import { Sidebar } from "./Sidebar.js";
 import { WorkerMenu } from "./WorkerMenu.js";
 import { Topbar, ChatHead } from "./Topbar.js";
@@ -50,7 +49,6 @@ async function bootstrap() {
 export function App() {
   useEffect(() => {
     bindMarkdownLinks();
-    pluginRuntimeInit();
     bootstrap();
 
     const slow = setInterval(() => {

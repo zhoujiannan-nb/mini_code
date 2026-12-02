@@ -3,7 +3,6 @@ package web
 import (
 	"encoding/json"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -65,8 +64,7 @@ func TestPluginCentreListsDisabledPlugins(t *testing.T) {
 			Enabled bool   `json:"enabled"`
 			Reason  string `json:"reason"`
 		} `json:"plugins"`
-		Dir   string   `json:"dir"`
-		Slots []string `json:"slots"`
+		Dir string `json:"dir"`
 	}
 	if err := json.Unmarshal([]byte(body), &payload); err != nil {
 		t.Fatalf("payload: %v", err)
@@ -91,9 +89,6 @@ func TestPluginCentreListsDisabledPlugins(t *testing.T) {
 	}
 	if payload.Dir == "" {
 		t.Error("the list must report the plugin directory")
-	}
-	if len(payload.Slots) == 0 {
-		t.Error("the list must report the slots the page provides")
 	}
 }
 
@@ -273,9 +268,14 @@ func TestPluginMakePrompt(t *testing.T) {
 		t.Errorf("tool prompt does not mention stdin")
 	}
 	_, body = doJSON(t, "GET", srv.URL+"/api/plugins/prompt?kind=appearance", "")
-	for _, want := range []string{"composer-bar", "overlay", ".js"} {
+	for _, want := range []string{"boot", "index.html", ".js"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("appearance prompt is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"composer-bar", "ui.slots", "styles:"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("appearance prompt still teaches the removed UI mechanism (%q)", unwanted)
 		}
 	}
 	if code, _ := doJSON(t, "GET", srv.URL+"/api/plugins/prompt?kind=nonsense", ""); code != 400 {
@@ -283,210 +283,32 @@ func TestPluginMakePrompt(t *testing.T) {
 	}
 }
 
-func TestSlotFragmentsAreSandboxed(t *testing.T) {
+func TestLegacyUIManifestsLoadButDoNothing(t *testing.T) {
 	home := pluginHome(t)
 	installPlugin(t, home, "pet-skin", `{"id":"pet-skin","ui":{
 		"slots":[{"slot":"composer-bar","html":"bar.html","height":72}],
-		"accent":"#ff7500"}}`, map[string]string{
+		"accent":"#ff7500",
+		"motion":[{"event":"send","class":"mc-shake"}]}}`, map[string]string{
 		"bar.html": "<b onclick=\"alert(1)\">hi</b>",
 	})
-	page, err := embeddedPage()
-	if err != nil {
-		t.Fatalf("embeddedPage: %v", err)
-	}
-	got := injectPluginAssets(page)
-	for _, want := range []string{
-		`data-slot="composer-bar"`,
-		`src="/plugins/pet-skin/bar.html"`,
-		`sandbox`,
-		`height="72"`,
-		`--accent:#ff7500`,
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("injected page is missing %q", want)
-		}
-	}
-	if strings.Contains(got, "alert(1)") {
-		t.Fatal("slot HTML was inlined into the page instead of framed")
-	}
-	i := strings.Index(got, `data-slot="composer-bar"`)
-	if i < 0 {
-		t.Fatal("slot container not found")
-	}
-	slot := got[i:]
-	if j := strings.Index(slot, "</div>"); j >= 0 {
-		slot = slot[:j]
-	}
-	if !strings.Contains(slot, `sandbox`) {
-		t.Fatal("the slot iframe has no sandbox attribute")
-	}
-	for _, bad := range []string{"allow-scripts", "allow-same-origin"} {
-		if strings.Contains(slot, bad) {
-			t.Fatalf("the slot iframe sandbox grants %s:\n%s", bad, slot)
-		}
-	}
-}
-
-func TestMotionDeclarationInjected(t *testing.T) {
-	home := pluginHome(t)
-	installPlugin(t, home, "shake", `{"id":"shake","ui":{
-		"motion":[{"event":"send","class":"mc-shake"},{"event":"error","class":"flash"}]}}`, nil)
-	page, _ := embeddedPage()
-	got := injectPluginAssets(page)
-
-	if !strings.Contains(got, `id="mc-plugin-ui"`) || !strings.Contains(got, `type="application/json"`) {
-		t.Fatal("the motion declaration was not injected as JSON")
-	}
-	for _, want := range []string{
-		`"event":"send"`,
-		`"class":"mc-shake"`,
-		`"event":"error"`,
-		`"class":"flash"`,
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("motion JSON is missing %q", want)
-		}
-	}
-	if strings.Contains(got, "</script><script") {
-		t.Error("the JSON payload is not escaped for </ sequences")
-	}
-}
-
-func TestAccentActuallyDrivesTheTheme(t *testing.T) {
-	home := pluginHome(t)
-	installPlugin(t, home, "accent", `{"id":"accent","ui":{"accent":"#ff7500"}}`, nil)
-	page, _ := embeddedPage()
-	got := injectPluginAssets(page)
-
-	for _, want := range []string{
-		`id="mc-plugin-accent"`,
-		`--accent:#ff7500`,
-		`html[data-theme="dark"]`,
-		`--accent-t:`,
-		`--accent-btn:`,
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("accent injection is missing %q", want)
-		}
-	}
-	if strings.Contains(got, "--mc-plugin-accent") {
-		t.Error("wrote --mc-plugin-accent, a variable no stylesheet reads")
-	}
-
-	shades, ok := accentShades("#ff7500")
-	if !ok {
-		t.Fatal("accentShades rejected a valid #rrggbb")
-	}
-	if r := contrast(shades.light.text, "#ffffff"); r < 4.5 {
-		t.Errorf("light --accent-t contrast on surface = %.2f, want >=4.5", r)
-	}
-	if r := contrast(shades.dark.text, "#171716"); r < 4.5 {
-		t.Errorf("dark --accent-t contrast on surface = %.2f, want >=4.5", r)
-	}
-	if r := contrast("#ffffff", shades.light.btn); r < 4.5 {
-		t.Errorf("white text on --accent-btn = %.2f, want >=4.5", r)
-	}
-	if r := contrast("#ffffff", shades.dark.btn); r < 4.5 {
-		t.Errorf("white text on dark --accent-btn = %.2f, want >=4.5", r)
-	}
-	if shades.light.accent != "#ff7500" || shades.dark.accent != "#ff7500" {
-		t.Errorf("the accent colour was altered: %s / %s", shades.light.accent, shades.dark.accent)
-	}
-}
-
-func contrast(a, b string) float64 {
-	la, lb := luma(a), luma(b)
-	if la < lb {
-		la, lb = lb, la
-	}
-	return (la + 0.05) / (lb + 0.05)
-}
-
-func luma(hex string) float64 {
-	r, g, b, ok := parseHex6(hex)
-	if !ok {
-		return 0
-	}
-	f := func(v float64) float64 {
-		v /= 255
-		if v <= 0.03928 {
-			return v / 12.92
-		}
-		return pow((v+0.055)/1.055, 2.4)
-	}
-	return 0.2126*f(r) + 0.7152*f(g) + 0.0722*f(b)
-}
-
-func pow(x, y float64) float64 { return math.Pow(x, y) }
-
-func TestAccentRejectsGarbage(t *testing.T) {
-	for _, bad := range []string{"", "#fff", "ff7500", "#gggggg", "red", "#ff75000"} {
-		if _, ok := accentShades(bad); ok {
-			t.Errorf("accentShades accepted %q", bad)
-		}
-	}
-}
-
-func TestPetIsNotPartOfTheContract(t *testing.T) {
-	home := pluginHome(t)
-	installPlugin(t, home, "cat", `{"id":"cat","name":"Cat","ui":{
-		"pet":{"name":"小黑","frames":["f1.svg","f2.svg"],"frameMs":200,
-			"reactions":{"thinking":"spin"}},
-		"motion":[{"event":"send","class":"mc-shake"}]}}`, map[string]string{
-		"f1.svg": `<svg xmlns="http://www.w3.org/2000/svg"/>`,
-		"f2.svg": `<svg xmlns="http://www.w3.org/2000/svg"/>`,
-	})
 	srv := httptest.NewServer(NewServer(newTestBackend(t)))
 	defer srv.Close()
 
 	_, body := doJSON(t, "GET", srv.URL+"/api/plugins", "")
-	if !strings.Contains(body, `"id":"cat"`) {
-		t.Fatalf("a manifest with an unknown ui.pet key must still load: %s", body)
+	if !strings.Contains(body, `"id":"pet-skin"`) {
+		t.Fatalf("a legacy ui manifest must still load: %s", body)
 	}
-	if strings.Contains(body, `"pet"`) || strings.Contains(body, `"frames"`) {
-		t.Errorf("ui.pet leaked into the plugin centre payload: %s", body)
+	for _, unwanted := range []string{`"ui"`, `"slots"`, `"motion"`, `"accent"`, `"has_styles"`, `"has_wallpaper"`} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("removed UI field leaked into the centre payload (%s): %s", unwanted, body)
+		}
 	}
 	page, _ := embeddedPage()
 	got := injectPluginAssets(page)
-	for _, unwanted := range []string{"f1.svg", "f2.svg", "小黑", "mc-pet"} {
+	for _, unwanted := range []string{"pet-skin", "bar.html", "mc-slot", "mc-plugin-ui", "mc-plugin-accent"} {
 		if strings.Contains(got, unwanted) {
-			t.Errorf("ui.pet still reaches the page (%q)", unwanted)
+			t.Errorf("legacy ui plugin still reaches the page (%q)", unwanted)
 		}
-	}
-	if !strings.Contains(got, `"class":"mc-shake"`) {
-		t.Error("dropping ui.pet must not disable ui.motion")
-	}
-}
-
-func TestUIValidationRejectsUnknownSlot(t *testing.T) {
-	home := pluginHome(t)
-	installPlugin(t, home, "typo", `{"id":"typo","ui":{"slots":[{"slot":"composer-barr","html":"x.html"}]}}`,
-		map[string]string{"x.html": "<b>x</b>"})
-	srv := httptest.NewServer(NewServer(newTestBackend(t)))
-	defer srv.Close()
-
-	_, body := doJSON(t, "GET", srv.URL+"/api/plugins", "")
-	if !strings.Contains(body, "typo") || !strings.Contains(body, `"error"`) {
-		t.Fatalf("a broken plugin must be listed with its error: %s", body)
-	}
-	if !strings.Contains(body, "composer-barr") {
-		t.Error("the error does not name the offending slot")
-	}
-	page, _ := embeddedPage()
-	if strings.Contains(injectPluginAssets(page), "typo") {
-		t.Error("a plugin that failed validation was still injected")
-	}
-}
-
-func TestUIValidationRejectsScriptSlot(t *testing.T) {
-	home := pluginHome(t)
-	installPlugin(t, home, "sneaky", `{"id":"sneaky","ui":{"slots":[{"slot":"composer-bar","html":"x.js"}]}}`,
-		map[string]string{"x.js": "alert(1)"})
-	srv := httptest.NewServer(NewServer(newTestBackend(t)))
-	defer srv.Close()
-	_, body := doJSON(t, "GET", srv.URL+"/api/plugins", "")
-	if !strings.Contains(body, `"error"`) {
-		t.Fatalf("a .js slot fragment must be rejected: %s", body)
 	}
 }
 

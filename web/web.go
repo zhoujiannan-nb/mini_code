@@ -71,7 +71,7 @@ func NewServer(be Backend) http.Handler {
 	mux.HandleFunc("GET /index.html", s.handleIndex)
 	mux.HandleFunc("GET /favicon.ico", s.handleFavicon)
 
-	mux.HandleFunc("GET /plugins/", s.handlePluginAsset)
+	mux.HandleFunc("GET /plugins/", s.handlePluginAssetGone)
 	mux.HandleFunc("GET /api/plugins", s.handlePluginCentreList)
 	mux.HandleFunc("POST /api/plugins/{id}/toggle", s.handlePluginToggle)
 	mux.HandleFunc("DELETE /api/plugins/{id}", s.handlePluginUninstall)
