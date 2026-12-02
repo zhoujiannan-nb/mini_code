@@ -502,6 +502,28 @@ func TestHubActiveTaskAndCancel(t *testing.T) {
 	}
 }
 
+func TestHubInactiveWhenDoneEventArrives(t *testing.T) {
+	env := newTestEnv(t, func(int64, []byte) (string, *mockToolCall) { return "done", nil })
+	out := env.hub.Subscribe("done-order")
+	defer env.hub.Unsubscribe("done-order")
+
+	env.hub.Submit(NewUserMessage("test", "finish quickly"))
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case m := <-out:
+			if m.Kind == KindStatus && m.Status == StatusTaskDone {
+				if env.hub.ActiveTask(m.SessionID) {
+					t.Fatal("ActiveTask = true at the moment task_done is delivered")
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("no task_done observed")
+		}
+	}
+}
+
 func TestHubFailedTaskEmitsInterrupted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)

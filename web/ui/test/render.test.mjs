@@ -1263,3 +1263,39 @@ test("render: 只有思考在流式时,只画思考框,不画「正在执行」�
   assert.equal(document.querySelectorAll("#messages .ms-live-body .think-box").length, 0, "已完成的思考折叠进历史,不占实时区");
   assert.equal(document.querySelectorAll("#messages .think-box.live").length, 0, "同一时刻只有一个状态在直播");
 });
+
+test("render: 任务收尾后服务端列表说空闲,等待卡必须撤掉,不许残留转圈", async () => {
+  await resetAll({ sessions: [sessionA({ active: false, status: "completed" })] });
+  mountApp();
+  await settle();
+  document.querySelector("#sess-list .sess-item").click();
+  await settle();
+  assert.equal(getState().running, false, "打开一个已完成的会话不该转");
+
+  setState({ running: true, sending: true, pending: { startedAt: Date.now() }, live: null });
+  await settle();
+  assert.ok(document.querySelector(".msg.pending"), "人为造出残留转圈");
+  const es = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+  es.emit({ kind: "status", session_id: "s1", status: "task_done" });
+  await new Promise((r) => setTimeout(r, 120));
+  await settle();
+  assert.equal(getState().running, false, "task_done 收尾即停");
+  assert.equal(getState().sending, false, "收尾清掉 sending,不许被列表刷新复活");
+  assert.equal(document.querySelector(".msg.pending"), null, "会话已完成就不许再转");
+
+  globalThis.fetch = makeFetch(routesFor({ sessions: [sessionA({ active: true, status: "running" })] }));
+  const { loadSessions } = await import("../js/lib/actions.js");
+  await loadSessions();
+  await new Promise((r) => setTimeout(r, 120));
+  await settle();
+  assert.ok(getState().running, "列表说在跑时 running 跟上");
+  assert.ok(document.querySelector(".msg.pending"), "在跑且无流式输出时等待卡可见");
+
+  globalThis.fetch = makeFetch(routesFor({ sessions: [sessionA({ active: false, status: "completed" })] }));
+  await loadSessions();
+  await new Promise((r) => setTimeout(r, 120));
+  await settle();
+  assert.equal(getState().running, false, "列表刷新对账后 running 归零");
+  assert.equal(getState().pending, null, "残留的等待起点被清掉");
+  assert.equal(document.querySelector(".msg.pending"), null, "对账后等待卡撤掉");
+});

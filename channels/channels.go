@@ -487,6 +487,9 @@ func (h *Hub) process(m Message) {
 			if !compact {
 				h.emit(newTaskEndStatus(taskID, m.SessionID, m.Channel, StatusInterrupted, m.SessionKey, false))
 			}
+			if m.SessionID != "" {
+				h.unregisterTask(m.SessionID)
+			}
 		}
 	}()
 	sess, err := h.resolveSession(m)
@@ -508,7 +511,6 @@ func (h *Hub) process(m Message) {
 
 	taskCtx, cancel := context.WithCancel(h.getRunCtx())
 	h.registerTask(sess.ID(), cancel)
-	defer h.unregisterTask(sess.ID())
 	h.emit(NewStatusMessage(taskID, sess.ID(), m.Channel, StatusTaskStarted, sess.ChannelKey()))
 
 	slog.Info("task started", "task", taskID, "session", sess.ID(), "channel", m.Channel)
@@ -519,6 +521,7 @@ func (h *Hub) process(m Message) {
 		if !compact {
 			h.emit(newTaskEndStatus(taskID, sess.ID(), m.Channel, StatusInterrupted, sess.ChannelKey(), false))
 		}
+		h.unregisterTask(sess.ID())
 		return
 	}
 
@@ -529,6 +532,7 @@ func (h *Hub) process(m Message) {
 		am.Reasoning = reasoning
 		h.emit(am)
 		h.emit(newTaskEndStatus(taskID, sess.ID(), m.Channel, StatusInterrupted, sess.ChannelKey(), compact))
+		h.unregisterTask(sess.ID())
 		return
 	}
 
@@ -540,6 +544,7 @@ func (h *Hub) process(m Message) {
 		h.emit(am)
 	}
 	h.emit(newTaskEndStatus(taskID, sess.ID(), m.Channel, StatusTaskDone, sess.ChannelKey(), compact))
+	h.unregisterTask(sess.ID())
 }
 
 func (h *Hub) resolveSession(m Message) (*session.Session, error) {

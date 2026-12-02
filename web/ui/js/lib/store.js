@@ -438,7 +438,14 @@ export function applyEvent(st, m) {
     return Object.assign({}, st, patch);
   }
 
-  if (m.session_id && m.session_id !== st.current) return st;
+  if (m.session_id && m.session_id !== st.current) {
+    if (st.pendingTask && m.task_id === st.pendingTask &&
+      (m.kind === "assistant" || m.kind === "error" ||
+        (m.kind === "status" && (m.status === "task_done" || m.status === "interrupted")))) {
+      return Object.assign({}, st, { pendingTask: null, sending: false, running: false, pending: null });
+    }
+    return st;
+  }
 
   switch (m.kind) {
     case "reasoning_delta": {

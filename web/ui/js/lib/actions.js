@@ -84,10 +84,18 @@ export async function loadSessions(select, fresh) {
     if (fresh) setState({ sessionsLoading: false, sessionsError: (e && e.message) || String(e) });
     return;
   }
-  setState({ sessions, sessionsLoading: false, sessionsError: "" });
+  const cur = getState();
+  const keepSending = cur.sending &&
+    (cur.pendingTask != null || sessions.some((x) => x.session_id === cur.current && x.active));
+  setState({ sessions, sessionsLoading: false, sessionsError: "", sending: keepSending });
   syncRunning();
   if (getState().current) loadChildren();
-  if (select && select !== getState().current) selectSession(select);
+  if (select && select !== getState().current) {
+    if (getState().sending || getState().pendingTask) {
+      setState({ sessions: getState().sessions.map((x) => x.session_id === select ? Object.assign({}, x, { active: true }) : x) });
+    }
+    selectSession(select);
+  }
 }
 
 let listRefreshTimer = null;
@@ -103,15 +111,19 @@ export function scheduleListRefresh(delay) {
 
 export function syncRunning() {
   const state = getState();
-  if (state.sending && state.running) return;
   if (!state.current) {
     if (!state.sending && !state.pendingTask) setState({ childrenActive: false, running: false });
     return;
   }
   const s = state.sessions.find((x) => x.session_id === state.current);
-  if (!s) return;
+  if (!s) {
+    if (state.sending || state.pendingTask) return;
+    setState({ childrenActive: false, running: false, pending: null });
+    return;
+  }
+  if (state.sending && state.running && s.active) return;
   setState({ childrenActive: !!s.children_active, running: !!s.active });
-  if (!s.active && !state.sending && !state.live && state.pending) setState({ pending: null });
+  if (!s.active && !state.live && state.pending) setState({ pending: null });
   if (s.active && !state.pending && !state.live) setState({ pending: { startedAt: Date.now() } });
 }
 
@@ -120,11 +132,15 @@ export function resetToNew() {
   dispatch({ type: "reset" });
 }
 
+let selectToken = null;
+
 export async function selectSession(id) {
+  const token = {};
+  selectToken = token;
   setState({ current: id, live: null, pending: null, jumpTick: getState().jumpTick + 1 });
   try {
     const data = await api(ROUTES.session(id));
-    if (getState().current !== id) return; 
+    if (getState().current !== id || selectToken !== token) return; 
     const s = data.session;
     let rows = historyRows(data.messages);
     const st = getState();
@@ -141,6 +157,7 @@ export async function selectSession(id) {
         }
       } catch (e) {}
     }
+    if (getState().current !== id || selectToken !== token) return;
     setState({
       workDir: s.work_dir || "",
       currentRole: s.agent_role || "",
