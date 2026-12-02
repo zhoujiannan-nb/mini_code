@@ -52,6 +52,7 @@ func (p *titleProbe) handle(rw http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	p.calls = append(p.calls, capturedCall{messages: msgs, tools: string(toolsJSON), thinking: string(thinkingJSON), kwargs: string(kwargsJSON), titleCall: isTitle})
+	notice, finishReply := p.notice, p.finish
 	p.mu.Unlock()
 
 	reply := "好的"
@@ -59,7 +60,7 @@ func (p *titleProbe) handle(rw http.ResponseWriter, r *http.Request) {
 		if p.holdTask != nil {
 			p.held.Do(func() { close(p.holdTask) })
 		}
-		reply = p.notice
+		reply = notice
 		if reply == "" {
 			reply = "Title: **配置 nginx 的 gzip**\n后面这一行会被丢掉"
 		}
@@ -70,8 +71,8 @@ func (p *titleProbe) handle(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	finish := "stop"
-	if isTitle && p.finish != "" {
-		finish = p.finish
+	if isTitle && finishReply != "" {
+		finish = finishReply
 	}
 	rw.Header().Set("Content-Type", "text/event-stream")
 	payload, _ := json.Marshal(map[string]interface{}{
@@ -81,6 +82,12 @@ func (p *titleProbe) handle(rw http.ResponseWriter, r *http.Request) {
 	})
 	fmt.Fprintf(rw, "data: %s\n\n", payload)
 	rw.Write([]byte("data: [DONE]\n\n"))
+}
+
+func (p *titleProbe) setNotice(s string) {
+	p.mu.Lock()
+	p.notice = s
+	p.mu.Unlock()
 }
 
 func (p *titleProbe) snapshot() []capturedCall {
@@ -205,13 +212,21 @@ func TestSessionTitleGeneratedAfterFirstTask(t *testing.T) {
 			t.Fatalf("the title instruction leaked into the stored conversation: %q", m.GetText())
 		}
 	}
+	probe.setNotice("Title: 加一个开关")
+	titlePrompt(t, s, "再加一个开关")
+	if got := awaitTitle(t, mgr, s.ID(), "加一个开关", 5*time.Second); got != "加一个开关" {
+		t.Fatalf("the title did not follow the new ask in the same session (still %q)", got)
+	}
+	if n := probe.titleCalls(); n != 2 {
+		t.Fatalf("%d title requests after a second ask, want 2", n)
+	}
 	titlePrompt(t, s, "再加一个开关")
 	time.Sleep(200 * time.Millisecond)
-	if n := probe.titleCalls(); n != 1 {
-		t.Fatalf("%d title requests after a second task, want 1 (no retries)", n)
+	if n := probe.titleCalls(); n != 2 {
+		t.Fatalf("%d title requests for a repeated ask, want 2 (no duplicate naming)", n)
 	}
-	if rec, _ := mgr.GetStore().Get(s.ID()); rec.Title != "配置 nginx 的 gzip" {
-		t.Fatalf("the generated title was overwritten: %q", rec.Title)
+	if rec, _ := mgr.GetStore().Get(s.ID()); rec.Title != "加一个开关" {
+		t.Fatalf("the refreshed title was lost: %q", rec.Title)
 	}
 }
 
@@ -295,13 +310,16 @@ func TestTitleFailureKeepsPlaceholder(t *testing.T) {
 	if rec.Title != "帮我看看这个报错" {
 		t.Fatalf("a failed title request changed the title: %q", rec.Title)
 	}
-	if got := metadataString(rec, titleSrcMetaKey); got != TitleSrcTried {
-		t.Fatalf("title_src = %q, want %q (the attempt is spent, never retried)", got, TitleSrcTried)
+	if got := metadataString(rec, titleSrcMetaKey); got != TitleSrcFallback {
+		t.Fatalf("title_src = %q, want %q (a failed attempt leaves room for the next ask)", got, TitleSrcFallback)
 	}
+	probe.setNotice("Title: 第二处排错")
 	titlePrompt(t, s, "再看看第二处")
-	time.Sleep(200 * time.Millisecond)
-	if n := probe.titleCalls(); n != 1 {
-		t.Fatalf("%d title requests, want 1 (failures are not retried)", n)
+	if got := awaitTitle(t, mgr, s.ID(), "第二处排错", 5*time.Second); got != "第二处排错" {
+		t.Fatalf("the next ask did not get a naming retry (still %q)", got)
+	}
+	if n := probe.titleCalls(); n != 2 {
+		t.Fatalf("%d title requests, want 2 (failure then a new ask)", n)
 	}
 }
 

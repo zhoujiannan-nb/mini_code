@@ -98,6 +98,7 @@ export function scheduleListRefresh(delay) {
     loadSessions();
     loadWorkers(); 
   }, delay == null ? 1500 : delay);
+  if (listRefreshTimer && typeof listRefreshTimer.unref === "function") listRefreshTimer.unref();
 }
 
 export function syncRunning() {

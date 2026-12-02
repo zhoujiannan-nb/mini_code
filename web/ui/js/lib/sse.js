@@ -83,6 +83,7 @@ export function onEvent(m) {
           }
         }
         loadSessions();
+        scheduleListRefresh(6000);
         return;
       }
       if (mine) updateTokenUsage();

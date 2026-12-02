@@ -129,54 +129,44 @@ func (s *Session) maybeGenerateTitle(messages []provider.Message) {
 	if !s.manager.TitleAuto() {
 		return
 	}
-	s.mu.Lock()
-	root := s.record.ParentID == ""
-	title := strings.TrimSpace(s.record.Title)
-	src := metadataString(s.record, titleSrcMetaKey)
-	s.mu.Unlock()
-	if !root || title == "" || src != TitleSrcFallback {
-		return
-	}
-	if src == TitleSrcFallback && !looksLikePlaceholder(title, messages) {
-		s.manager.pinTitle(s.ID())
-		slog.Info("existing title kept (it was not a truncation of the first message)",
-			"session", s.ID(), "title", title)
-		return
-	}
 	goal := firstTypedMessage(messages)
 	if goal == "" {
 		return
 	}
-	if !s.manager.markTitleTried(s.ID()) {
+	s.mu.Lock()
+	root := s.record.ParentID == ""
+	title := strings.TrimSpace(s.record.Title)
+	src := metadataString(s.record, titleSrcMetaKey)
+	if !root || title == "" || src == TitleSrcUser {
+		s.mu.Unlock()
 		return
 	}
+	switch src {
+	case TitleSrcFallback:
+		hist := append(append([]provider.Message{}, s.record.Messages...), messages...)
+		if !looksLikePlaceholder(title, hist) {
+			s.mu.Unlock()
+			s.manager.pinTitle(s.ID())
+			slog.Info("existing title kept (it was not a truncation of the first message)",
+				"session", s.ID(), "title", title)
+			return
+		}
+	case TitleSrcTried, TitleSrcModel:
+	default:
+		s.mu.Unlock()
+		return
+	}
+	if s.titleGoal == goal {
+		s.mu.Unlock()
+		return
+	}
+	s.titleGoal = goal
+	s.mu.Unlock()
 	client := s.manager.titleClient(s)
 	if client == nil {
 		return
 	}
 	go s.manager.generateTitle(s.ID(), client, title, goal)
-}
-
-func (m *SessionManager) markTitleTried(sessionID string) bool {
-	s, err := m.Get(sessionID)
-	if err != nil || s == nil {
-		return false
-	}
-	s.mu.Lock()
-	if metadataString(s.record, titleSrcMetaKey) != TitleSrcFallback {
-		s.mu.Unlock()
-		return false
-	}
-	if s.record.Metadata == nil {
-		s.record.Metadata = map[string]interface{}{}
-	}
-	s.record.Metadata[titleSrcMetaKey] = TitleSrcTried
-	s.mu.Unlock()
-	if err := m.store.SetTitleSrc(sessionID, TitleSrcTried); err != nil {
-		slog.Warn("mark title attempt failed", "session", sessionID, "err", err)
-		return false
-	}
-	return true
 }
 
 func (m *SessionManager) pinTitle(sessionID string) {
@@ -229,23 +219,24 @@ func (m *SessionManager) generateTitle(sessionID string, client *provider.ModelC
 	if title == "" || title == fallback {
 		return
 	}
-	if !m.applyGeneratedTitle(sessionID, fallback, title) {
+	if !m.applyGeneratedTitle(sessionID, fallback, title, goal) {
 		slog.Info("generated title dropped (the session moved on)", "session", sessionID, "title", title)
 		return
 	}
 	slog.Info("session titled by model", "session", sessionID, "title", title, "chars", len([]rune(title)))
 }
 
-func (m *SessionManager) applyGeneratedTitle(sessionID, was, title string) bool {
+func (m *SessionManager) applyGeneratedTitle(sessionID, was, title, goal string) bool {
 	s, err := m.Get(sessionID)
 	if err != nil || s == nil {
 		return false
 	}
 	s.mu.Lock()
-	stillFallback := strings.TrimSpace(s.record.Title) == was &&
-		metadataString(s.record, titleSrcMetaKey) != TitleSrcUser
+	src := metadataString(s.record, titleSrcMetaKey)
+	eligible := s.titleGoal == goal && src != TitleSrcUser &&
+		(src == TitleSrcModel || strings.TrimSpace(s.record.Title) == was)
 	s.mu.Unlock()
-	if !stillFallback {
+	if !eligible {
 		return false
 	}
 	if err := m.store.SetTitle(sessionID, title); err != nil {

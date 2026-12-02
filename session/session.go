@@ -44,6 +44,8 @@ type Session struct {
 
 	pendingInjects []string
 
+	titleGoal string
+
 	writeAhead int
 
 	injectWake chan struct{}
