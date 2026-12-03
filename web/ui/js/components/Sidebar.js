@@ -1,4 +1,4 @@
-import { h } from "preact";
+import { h, Fragment } from "preact";
 import { useRef, useState } from "preact/hooks";
 import htm from "htm";
 
@@ -7,9 +7,10 @@ import { relTime } from "../lib/format.js";
 import { cycleThemeMode, themeLabel } from "../lib/theme.js";
 import { openSettings } from "../lib/settings.js";
 import {
-  selectSession, renameSession, deleteSession, detachWorkerForNewSession, resetToNew,
+  selectSession, renameSession, deleteSession, archiveSession, detachWorkerForNewSession, resetToNew,
   openSuperSession,
-  workerEmptyHint, workerBucketId, workerLabel, WK_OTHER,
+  workerEmptyHint, workerBucketId, workerLabel, WK_OTHER, WK_ARCHIVED,
+  enterSelMode, exitSelMode, toggleSel, selAllVisible, bulkAction,
 } from "../lib/actions.js";
 
 const html = htm.bind(h);
@@ -28,16 +29,28 @@ function tailPath(p) {
   return segs.slice(-2).join("/");
 }
 
-function SessionItem({ s }) {
+function SessionItem({ s, selMode, checked }) {
   const current = useStore((x) => x.current);
   const busy = s.active || !!s.children_active || (s.jobs_running > 0);
   const dotClass = busy ? "running" : (["completed", "failed", "interrupted"].includes(s.status) ? s.status : "idle");
   const statusText = s.active ? "执行中" : (s.children_active ? "子任务中"
     : (s.jobs_running > 0 ? "后台运行中"
       : ({ completed: "已完成", failed: "失败", interrupted: "已中断" }[s.status] || "")));
-  return html`<div class=${"sess-item" + (s.session_id === current ? " active" : "")}
+  const inArchived = workerBucketId() === WK_ARCHIVED;
+  const onRowClick = (e) => {
+    if (e.target.closest("button")) return;
+    if (selMode) { toggleSel(s.session_id); return; }
+    selectSession(s.session_id);
+  };
+  return html`<div class=${"sess-item" + (s.session_id === current && !selMode ? " active" : "") + (selMode && checked ? " sel" : "")}
     title=${s.work_dir || ""}
-    onClick=${(e) => { if (e.target.closest("button")) return; selectSession(s.session_id); }}>
+    onClick=${onRowClick}>
+    ${selMode ? html`<span class=${"sess-check" + (checked ? " on" : "")} aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+        stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        ${checked ? html`<path d="m5 12.5 4.5 4.5L19 7.5" />` : null}
+      </svg>
+    </span>` : null}
     <div class="sess-main">
       <div class="sess-title-row">
         <div class="sess-title">${s.title || "未命名会话"}</div>
@@ -50,10 +63,21 @@ function SessionItem({ s }) {
         <span>${s.message_count || 0} 条</span>
       </div>
     </div>
-    <button class="rename-btn" title="重命名会话"
-      onClick=${(e) => { e.stopPropagation(); renameSession(s.session_id, s.title); }}>✎</button>
-    <button class="del-btn" title="删除会话"
-      onClick=${(e) => { e.stopPropagation(); deleteSession(s.session_id, s.title); }}>✕</button>
+    ${selMode ? null : html`<${Fragment}>
+      <button class="arch-btn" title=${inArchived ? "恢复到「其他」" : "归档会话(归档后才能删除)"}
+        onClick=${(e) => { e.stopPropagation(); archiveSession(s.session_id, !inArchived); }}>
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor"
+          stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          ${inArchived
+            ? html`<path d="M12 3v10M8 7l4-4 4 4" /><path d="M4 13v6h16v-6" />`
+            : html`<path d="M3.5 5h17v4h-17zM5 9v9.5h14V9M9.5 13h5" />`}
+        </svg>
+      </button>
+      <button class="rename-btn" title="重命名会话"
+        onClick=${(e) => { e.stopPropagation(); renameSession(s.session_id, s.title); }}>✎</button>
+      <button class="del-btn" title=${inArchived ? "删除会话" : "只有已归档的会话才能删除"}
+        onClick=${(e) => { e.stopPropagation(); deleteSession(s.session_id, s.title); }}>✕</button>
+    <//>`}
   </div>`;
 }
 
@@ -110,6 +134,9 @@ export function Sidebar() {
   const themeMode = useStore((s) => s.themeMode);
   const currentRole = useStore((s) => s.currentRole);
   const superOwned = useStore((s) => s.superOwned);
+  const selMode = useStore((s) => s.selMode);
+  const selIds = useStore((s) => s.selIds);
+  const bulkBusy = useStore((s) => s.bulkBusy);
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const pickRef = useRef(null);
@@ -141,9 +168,14 @@ export function Sidebar() {
   const wid = workerBucketId();
   const wkRec = (getState().workers || []).find((x) => x.worker_id === wid);
   const wkName = wid === WK_OTHER || !wkRec ? "历史会话" : wkRec.name;
+  const inArchived = wid === WK_ARCHIVED;
   let shown = q ? (sessions || []).filter((s) => String(s.title || "").toLowerCase().includes(q)) : (sessions || []).slice();
   if (sessSort === "oldest") shown.reverse();
   else if (sessSort === "title") shown.sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "zh"));
+
+  const shownIds = shown.map((s) => s.session_id);
+  const selCount = selIds.length;
+  const allChecked = shownIds.length > 0 && shownIds.every((id) => selIds.includes(id));
 
   let list;
   if (loading) list = sessSkeleton();
@@ -157,7 +189,8 @@ export function Sidebar() {
       list = html`<${EmptyHistory} sub=${sub} />`;
     }
   } else {
-    list = shown.map((s) => html`<${SessionItem} key=${s.session_id} s=${s} />`);
+    list = shown.map((s) => html`<${SessionItem} key=${s.session_id} s=${s}
+      selMode=${selMode} checked=${selIds.includes(s.session_id)} />`);
   }
 
   return html`<aside>
@@ -202,6 +235,15 @@ export function Sidebar() {
         </svg>
       </span>
       <span class="sh-flex"></span>
+      <button class=${"sh-btn" + (selMode ? " on" : "")} id="btn-sel-mode"
+        title=${selMode ? "退出批量管理" : "批量管理:勾选会话后批量归档 / 删除"}
+        onClick=${() => { selMode ? exitSelMode() : enterSelMode(); }}>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+          stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3.5" y="3.5" width="17" height="17" rx="3.5" />
+          <path d="m8 12.2 2.8 2.8L16.5 9" />
+        </svg>
+      </button>
       <button class="sh-btn" id="btn-search-toggle" title=${searchOpen ? "收起搜索" : "搜索会话标题"}
         onClick=${toggleSearch}>
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
@@ -223,7 +265,21 @@ export function Sidebar() {
         onKeyDown=${(e) => { if (e.key === "Escape") { setQuery(""); setSearchOpen(false); } }} />
       ${query ? html`<button class="ss-clear" title="清空" onClick=${() => setQuery("")}>✕</button>` : null}
     </div>` : null}
-    <div class="sess-list" id="sess-list">${list}</div>
+    ${selMode ? html`<div class="sess-bulkbar">
+      <button class="bb-all" title=${allChecked ? "取消全选" : "全选当前列表"}
+        onClick=${() => selAllVisible(shownIds)}>${allChecked ? "全不选" : "全选"}</button>
+      <span class="bb-count">已选 ${selCount} 个</span>
+      <span class="bb-flex"></span>
+      ${inArchived ? html`<${Fragment}>
+        <button class="bb-btn" disabled=${bulkBusy || !selCount} title="把选中的已归档会话恢复到「其他」"
+          onClick=${() => bulkAction("unarchive")}>恢复</button>
+        <button class="bb-btn bb-danger" disabled=${bulkBusy || !selCount} title="删除选中的已归档会话(不可恢复)"
+          onClick=${() => bulkAction("delete")}>删除</button>
+      <//>` : html`<button class="bb-btn" disabled=${bulkBusy || !selCount} title="把选中的会话移入「已归档」"
+        onClick=${() => bulkAction("archive")}>归档</button>`}
+      <button class="bb-btn bb-exit" title="退出批量管理" onClick=${exitSelMode}>退出</button>
+    </div>` : null}
+    <div class=${"sess-list" + (selMode ? " selecting" : "")} id="sess-list">${list}</div>
     <button class="nav-btn" id="btn-settings" title="打开设置" onClick=${openSettings}>
       <svg class="nb-ico" viewBox="0 0 24 24" aria-hidden="true">
         <circle cx="12" cy="12" r="3.1" />

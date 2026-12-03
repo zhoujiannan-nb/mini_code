@@ -106,6 +106,7 @@ func NewServer(be Backend) http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/jobs/clear", s.handleClearJobs)
 	mux.HandleFunc("POST /api/sessions/{id}/rename", s.handleRenameSession)
 	mux.HandleFunc("POST /api/sessions/{id}/archive", s.handleSetArchived)
+	mux.HandleFunc("POST /api/sessions/bulk", s.handleSessionsBulk)
 	mux.HandleFunc("GET /api/workers", s.handleWorkersList)
 	mux.HandleFunc("POST /api/workers", s.handleWorkersCreate)
 	mux.HandleFunc("POST /api/workers/{id}/summary", s.handleWorkersSummary)
@@ -662,8 +663,14 @@ func reasoningOf(r *session.SessionRecord) (thinking, effort string) {
 
 func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := s.be.Mgr().Get(id); err != nil {
+	sess, err := s.be.Mgr().Get(id)
+	if err != nil || sess == nil {
 		writeErr(w, http.StatusNotFound, "session not found: "+id)
+		return
+	}
+	rec := sess.Record()
+	if rec.WorkerID != session.WorkerArchivedID {
+		writeErr(w, http.StatusBadRequest, "只有已归档的会话才能删除;请先归档再删")
 		return
 	}
 	if err := s.be.Mgr().Delete(id); err != nil {
@@ -672,6 +679,97 @@ func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("session deleted", "id", id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "session_id": id})
+}
+
+type bulkFailure struct {
+	SessionID string `json:"session_id"`
+	Error     string `json:"error"`
+}
+
+func (s *server) handleSessionsBulk(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action     string   `json:"action"`
+		SessionIDs []string `json:"session_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.Action != "archive" && req.Action != "unarchive" && req.Action != "delete" {
+		writeErr(w, http.StatusBadRequest, "action 必须是 archive、unarchive 或 delete")
+		return
+	}
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(req.SessionIDs))
+	for _, id := range req.SessionIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		writeErr(w, http.StatusBadRequest, "session_ids 不能为空")
+		return
+	}
+	if len(ids) > 500 {
+		writeErr(w, http.StatusBadRequest, "一次最多操作 500 个会话")
+		return
+	}
+	children, _ := s.be.Mgr().GetStore().ChildIDsByParent()
+	hub := s.be.Hub()
+	okIDs := make([]string, 0, len(ids))
+	failed := make([]bulkFailure, 0)
+	for _, id := range ids {
+		sess, err := s.be.Mgr().Get(id)
+		if err != nil || sess == nil {
+			failed = append(failed, bulkFailure{SessionID: id, Error: "会话不存在: " + id})
+			continue
+		}
+		rec := sess.Record()
+		switch req.Action {
+		case "archive", "unarchive":
+			target := session.WorkerArchivedID
+			if req.Action == "unarchive" {
+				target = session.WorkerOtherID
+			}
+			if rec.WorkerID == target {
+				okIDs = append(okIDs, id)
+				continue
+			}
+			if hub.ActiveTask(id) || childrenRunning(hub, id, children) {
+				failed = append(failed, bulkFailure{SessionID: id, Error: "会话或子任务还在执行,先停止再操作"})
+				continue
+			}
+			if err := s.be.Mgr().MoveToWorker(id, target); err != nil {
+				failed = append(failed, bulkFailure{SessionID: id, Error: err.Error()})
+				continue
+			}
+		case "delete":
+			if rec.WorkerID != session.WorkerArchivedID {
+				failed = append(failed, bulkFailure{SessionID: id, Error: "只有已归档的会话才能删除;请先归档再删"})
+				continue
+			}
+			if hub.ActiveTask(id) || childrenRunning(hub, id, children) {
+				failed = append(failed, bulkFailure{SessionID: id, Error: "会话或子任务还在执行,先停止再删除"})
+				continue
+			}
+			if err := s.be.Mgr().Delete(id); err != nil {
+				failed = append(failed, bulkFailure{SessionID: id, Error: err.Error()})
+				continue
+			}
+		}
+		okIDs = append(okIDs, id)
+	}
+	slog.Info("sessions bulk action", "action", req.Action, "ok", len(okIDs), "failed", len(failed))
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"action":     req.Action,
+		"ok":         okIDs,
+		"failed":     failed,
+		"ok_count":   len(okIDs),
+		"fail_count": len(failed),
+	})
 }
 
 

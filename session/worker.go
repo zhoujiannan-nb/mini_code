@@ -299,9 +299,23 @@ func (w *WorkerService) Leave(sessionID string) error {
 	return nil
 }
 
+func (w *WorkerService) Unarchive(sessionID string) error {
+	sess, err := w.sessionOf(sessionID)
+	if err != nil {
+		return err
+	}
+	sess.mu.Lock()
+	from := sess.record.WorkerID
+	sess.mu.Unlock()
+	if from != WorkerArchivedID && from != WorkerOtherID && from != "" {
+		return fmt.Errorf("恢复归档只能把「已归档」里的会话放回「其他」;普通会话请用 workers 工具 join 换工作区")
+	}
+	return w.Leave(sessionID)
+}
+
 func (w *WorkerService) Move(sessionID, bucket string) error {
-	if bucket == WorkerUnassignedID || bucket == WorkerAllID {
-		return w.Leave(sessionID)
+	if bucket == WorkerUnassignedID || bucket == WorkerAllID || bucket == WorkerOtherID {
+		return w.Unarchive(sessionID)
 	}
 	if bucket == WorkerArchivedID {
 		if err := w.store.ensureArchivedBucket(); err != nil {

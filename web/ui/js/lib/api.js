@@ -51,6 +51,8 @@ export const ROUTES = Object.freeze({
   children: (id) => "/api/sessions/" + encodeURIComponent(id) + "/children",
   cancel: (id) => "/api/sessions/" + encodeURIComponent(id) + "/cancel",
   rename: (id) => "/api/sessions/" + encodeURIComponent(id) + "/rename",
+  archive: (id) => "/api/sessions/" + encodeURIComponent(id) + "/archive",
+  sessionsBulk: "/api/sessions/bulk",
   mode: (id) => "/api/sessions/" + encodeURIComponent(id) + "/mode",
   model: (id) => "/api/sessions/" + encodeURIComponent(id) + "/model",
   reasoning: (id) => "/api/sessions/" + encodeURIComponent(id) + "/reasoning",

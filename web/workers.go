@@ -188,6 +188,10 @@ func (s *server) handleWorkersDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "已归档是内置分桶,不能整体删除;请逐个恢复或删除里面的会话")
 		return
 	}
+	if id == session.WorkerOtherID {
+		writeErr(w, http.StatusBadRequest, "「其他」是固定兜底分桶,不能整体删除;里面的会话请先归档再删")
+		return
+	}
 	n, err := wsvc.Delete(id)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

@@ -13,12 +13,14 @@ const html = htm.bind(h);
 
 const WK_ICON_OTHER = "M4.2 4.2h15.6v15.6H4.2z";
 const WK_ICON_FOLDER = "M4 7.2A2.2 2.2 0 0 1 6.2 5h3.4l1.8 2.2H17.8A2.2 2.2 0 0 1 20 9.4v7.4A2.2 2.2 0 0 1 17.8 19H6.2A2.2 2.2 0 0 1 4 16.8V7.2Z";
+const WK_ICON_ARCHIVE = "M3.5 5h17v4h-17zM5 9v9.5h14V9M9.5 13h5";
 
 export function wkIcon(id) {
   const isOther = id === "w-other";
+  const isArchive = id === "w-archived";
   return html`<svg class="wk-menu-ico" viewBox="0 0 24 24" width="16" height="16"
     fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d=${isOther ? WK_ICON_OTHER : WK_ICON_FOLDER} stroke-dasharray=${isOther ? "3.6 3" : null} />
+    <path d=${isArchive ? WK_ICON_ARCHIVE : (isOther ? WK_ICON_OTHER : WK_ICON_FOLDER)} stroke-dasharray=${isOther ? "3.6 3" : null} />
   </svg>`;
 }
 
@@ -66,6 +68,11 @@ function bucketList() {
 
 function bucketActions(w) {
   if (!w) return null;
+  if (w.worker_id === "w-archived") {
+    return html`<div class="wk-menu-actions">
+      <span class="wk-arch-tip">归档的会话在这里恢复或删除;删除仅限已归档会话</span>
+    </div>`;
+  }
   return html`<div class="wk-menu-actions">
     <button class="wk-act" title="查看/编辑公约(共享给这个工作区的全部会话)"
       onClick=${() => { setState({ workerMenuOpen: false }); openNoteEditor(w.worker_id); }}>📄 公约</button>
