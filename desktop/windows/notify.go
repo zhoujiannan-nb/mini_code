@@ -15,23 +15,35 @@ const (
 	notifyTimerLife = 1
 	notifyTimerAnim = 2
 	notifyLifetime  = 60000
-	notifyAnimMs    = 200
-	notifySlide     = 22
+	notifyAnimMs    = 160
+	notifySlide     = 16
 
 	notifyWmPaint      = 0x000F
 	notifyWmEraseBkgnd = 0x0014
+	notifyWmSetCursor  = 0x0020
 	notifyWmLButtonUp  = 0x0202
 	notifyWmTimer      = 0x0113
 	notifyWmDestroy    = 0x0002
+
+	notifyIdcHand = 32649
 
 	notifyWsPopup        = 0x80000000
 	notifyWsExTopmost    = 0x00000008
 	notifyWsExToolwindow = 0x00000080
 	notifyWsExNoactivate = 0x08000000
-	notifyCsDropshadow   = 0x00020000
+	notifyWsExLayered    = 0x00080000
 
 	notifySwHide           = 0
 	notifySwShownoactivate = 4
+
+	notifyLwaAlpha = 0x00000002
+
+	notifySwpNoSize     = 0x0001
+	notifySwpNoMove     = 0x0002
+	notifySwpNoZOrder   = 0x0004
+	notifySwpNoActivate = 0x0010
+	notifySwpShowWindow = 0x0040
+	notifyHwndTopmost   = ^uintptr(0)
 
 	notifyDtSingleline  = 0x0020
 	notifyDtEndEllipsis = 0x8000
@@ -49,25 +61,26 @@ const (
 var (
 	notifyGdi32 = windows.NewLazySystemDLL("gdi32.dll")
 
-	procRegisterClassExW   = user32.NewProc("RegisterClassExW")
-	procCreateWindowExW    = user32.NewProc("CreateWindowExW")
-	procBeginPaint         = user32.NewProc("BeginPaint")
-	procEndPaint           = user32.NewProc("EndPaint")
-	procFillRect           = user32.NewProc("FillRect")
-	procInvalidateRect     = user32.NewProc("InvalidateRect")
-	procDrawTextW          = user32.NewProc("DrawTextW")
-	procSetWindowRgn       = user32.NewProc("SetWindowRgn")
-	procCreateFontW        = notifyGdi32.NewProc("CreateFontW")
-	procCreateSolidBrush   = notifyGdi32.NewProc("CreateSolidBrush")
-	procCreateRoundRectRgn = notifyGdi32.NewProc("CreateRoundRectRgn")
-	procCreatePen          = notifyGdi32.NewProc("CreatePen")
-	procRoundRect          = notifyGdi32.NewProc("RoundRect")
-	procEllipse            = notifyGdi32.NewProc("Ellipse")
-	procGetStockObject     = notifyGdi32.NewProc("GetStockObject")
-	procSelectObject       = notifyGdi32.NewProc("SelectObject")
-	procDeleteObject       = notifyGdi32.NewProc("DeleteObject")
-	procSetTextColor       = notifyGdi32.NewProc("SetTextColor")
-	procSetBkMode          = notifyGdi32.NewProc("SetBkMode")
+	procRegisterClassExW = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW  = user32.NewProc("CreateWindowExW")
+	procBeginPaint       = user32.NewProc("BeginPaint")
+	procEndPaint         = user32.NewProc("EndPaint")
+	procFillRect         = user32.NewProc("FillRect")
+	procInvalidateRect   = user32.NewProc("InvalidateRect")
+	procDrawTextW        = user32.NewProc("DrawTextW")
+	procCreateFontW      = notifyGdi32.NewProc("CreateFontW")
+	procCreateSolidBrush = notifyGdi32.NewProc("CreateSolidBrush")
+	procCreatePen        = notifyGdi32.NewProc("CreatePen")
+	procRoundRect        = notifyGdi32.NewProc("RoundRect")
+	procEllipse          = notifyGdi32.NewProc("Ellipse")
+	procGetStockObject   = notifyGdi32.NewProc("GetStockObject")
+	procSelectObject     = notifyGdi32.NewProc("SelectObject")
+	procDeleteObject     = notifyGdi32.NewProc("DeleteObject")
+	procSetTextColor     = notifyGdi32.NewProc("SetTextColor")
+	procSetBkMode        = notifyGdi32.NewProc("SetBkMode")
+	procSetLayeredAttr   = user32.NewProc("SetLayeredWindowAttributes")
+	procLoadCursorW      = user32.NewProc("LoadCursorW")
+	procSetCursor        = user32.NewProc("SetCursor")
 
 	procGetMessageW      = user32.NewProc("GetMessageW")
 	procTranslateMessage = user32.NewProc("TranslateMessage")
@@ -77,16 +90,26 @@ var (
 	notifyReady = make(chan struct{})
 	notifyHwnd  uintptr
 
-	notifyMu       sync.Mutex
-	notifyTitle    string
-	notifyBody     string
-	notifyWarn     bool
-	notifyClickFn  func()
-	notifyTargetX  int
-	notifyTargetY  int
-	notifyAnimAt   time.Time
-	notifyHiding   bool
-	notifyVisible  bool
+	notifyMu        sync.Mutex
+	notifyTitle     string
+	notifyBody      string
+	notifyWarn      bool
+	notifySessionID string
+	notifyClickFn   func(string)
+	notifyTargetX   int
+	notifyTargetY   int
+	notifyAnimAt    time.Time
+	notifyHiding    bool
+	notifyVisible   bool
+
+	notifyGdiMu    sync.Mutex
+	notifyGdiScale float64
+	notifyBgBrush  uintptr
+	notifyOkBrush  uintptr
+	notifyWarnBrs  uintptr
+	notifyBorderPn uintptr
+	notifyTitleFnt uintptr
+	notifyBodyFnt  uintptr
 )
 
 type notifyWndClass struct {
@@ -113,20 +136,25 @@ type notifyPaintStruct struct {
 	rgbReserved [32]byte
 }
 
-func SetNotifyClick(fn func()) {
+func SetNotifyClick(fn func(string)) {
 	notifyMu.Lock()
 	notifyClickFn = fn
 	notifyMu.Unlock()
 }
 
-func showNotifyPopup(title, body string, warn bool) {
+func showNotifyPopup(title, body string, warn bool, sessionID string) {
 	notifyOnce.Do(func() { go notifyThread() })
-	<-notifyReady
+	select {
+	case <-notifyReady:
+	case <-time.After(2 * time.Second):
+		slog.Warn("desktop: notify window not ready, drop popup")
+		return
+	}
 	if notifyHwnd == 0 {
 		return
 	}
 	notifyMu.Lock()
-	notifyTitle, notifyBody, notifyWarn = title, body, warn
+	notifyTitle, notifyBody, notifyWarn, notifySessionID = title, body, warn, sessionID
 	notifyMu.Unlock()
 	procPostMessageW.Call(notifyHwnd, notifyWmShow, 0, 0)
 }
@@ -136,10 +164,11 @@ func notifyThread() {
 	className, _ := windows.UTF16PtrFromString("MCNotifyPopup")
 	var inst windows.Handle
 	_ = windows.GetModuleHandleEx(0, nil, &inst)
+	cursor, _, _ := procLoadCursorW.Call(0, notifyIdcHand)
 	wc := notifyWndClass{
-		style:         notifyCsDropshadow,
 		lpfnWndProc:   windows.NewCallback(notifyWndProc),
 		hInstance:     uintptr(inst),
+		hCursor:       cursor,
 		lpszClassName: className,
 	}
 	wc.cbSize = uint32(unsafe.Sizeof(wc))
@@ -148,16 +177,22 @@ func notifyThread() {
 		close(notifyReady)
 		return
 	}
+	scale := notifyDPIScale()
+	w := int(380 * scale)
+	h := int(84 * scale)
+	x, y := notifyAnchor(w, h, scale)
 	hwnd, _, err := procCreateWindowExW.Call(
-		notifyWsExTopmost|notifyWsExToolwindow|notifyWsExNoactivate,
+		notifyWsExTopmost|notifyWsExToolwindow|notifyWsExNoactivate|notifyWsExLayered,
 		uintptr(unsafe.Pointer(className)), 0, notifyWsPopup,
-		0, 0, 0, 0, 0, 0, uintptr(inst), 0,
+		uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0, 0, uintptr(inst), 0,
 	)
 	if hwnd == 0 {
 		slog.Error("desktop: notify window create failed", "err", err)
 		close(notifyReady)
 		return
 	}
+	notifyGdiEnsure(scale)
+	procSetLayeredAttr.Call(hwnd, 0, 0, notifyLwaAlpha)
 	notifyHwnd = hwnd
 	close(notifyReady)
 	var msg [6]uintptr
@@ -169,6 +204,72 @@ func notifyThread() {
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg[0])))
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg[0])))
 	}
+}
+
+func notifyDPIScale() float64 {
+	dpi := systemDPI()
+	if dpi < 96 {
+		dpi = 96
+	}
+	return float64(dpi) / 96.0
+}
+
+func notifyAnchor(w, h int, scale float64) (int, int) {
+	var wa [4]int32
+	procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa[0])), 0)
+	margin := int(14 * scale)
+	return int(wa[2]) - w - margin, int(wa[3]) - h - margin
+}
+
+func notifyGdiEnsure(scale float64) {
+	notifyGdiMu.Lock()
+	defer notifyGdiMu.Unlock()
+	if notifyGdiScale == scale && notifyBgBrush != 0 {
+		return
+	}
+	for _, obj := range []uintptr{notifyBgBrush, notifyOkBrush, notifyWarnBrs, notifyBorderPn, notifyTitleFnt, notifyBodyFnt} {
+		if obj != 0 {
+			procDeleteObject.Call(obj)
+		}
+	}
+	notifyBgBrush, _, _ = procCreateSolidBrush.Call(notifyColSurface)
+	notifyOkBrush, _, _ = procCreateSolidBrush.Call(notifyColOk)
+	notifyWarnBrs, _, _ = procCreateSolidBrush.Call(notifyColWarn)
+	notifyBorderPn, _, _ = procCreatePen.Call(0, 1, notifyColBorder)
+	notifyTitleFnt = notifyMakeFont(-int(14*scale), 600)
+	notifyBodyFnt = notifyMakeFont(-int(12*scale), 400)
+	notifyGdiScale = scale
+}
+
+func notifyMakeFont(height, weight int) uintptr {
+	face, _ := windows.UTF16PtrFromString("Microsoft YaHei UI")
+	font, _, _ := procCreateFontW.Call(
+		uintptr(height), 0, 0, 0, uintptr(weight), 0, 0, 0,
+		1, 0, 0, 0, 0, uintptr(unsafe.Pointer(face)),
+	)
+	return font
+}
+
+func notifyAlpha(e float64, hiding bool) uintptr {
+	a := e
+	if hiding {
+		a = 1 - e
+	}
+	if a < 0 {
+		a = 0
+	}
+	if a > 1 {
+		a = 1
+	}
+	return uintptr(a*255 + 0.5)
+}
+
+func notifyOffset(e float64, hiding bool, scale float64) int {
+	off := notifySlide * scale * (1 - e)
+	if hiding {
+		off = notifySlide * scale * e
+	}
+	return int(off)
 }
 
 func notifyWndProc(hwnd, msg, wp, lp uintptr) uintptr {
@@ -184,6 +285,9 @@ func notifyWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case notifyWmLButtonUp:
 		notifyDismiss(hwnd, true)
 		return 0
+	case notifyWmSetCursor:
+		procSetCursor.Call(0, notifyIdcHand)
+		return 1
 	case notifyWmTimer:
 		switch wp {
 		case notifyTimerLife:
@@ -204,22 +308,19 @@ func notifyEase(p float64) float64 {
 	if p > 1 {
 		p = 1
 	}
+	if p < 0 {
+		p = 0
+	}
 	q := 1 - p
 	return 1 - q*q*q
 }
 
 func notifyPresent(hwnd uintptr) {
-	scale := float64(systemDPI()) / 96.0
+	scale := notifyDPIScale()
+	notifyGdiEnsure(scale)
 	w := int(380 * scale)
 	h := int(84 * scale)
-	var wa [4]int32
-	procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa[0])), 0)
-	margin := int(14 * scale)
-	x := int(wa[2]) - w - margin
-	y := int(wa[3]) - h - margin
-	rad := int(14 * scale)
-	rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w), uintptr(h), uintptr(rad*2), uintptr(rad*2))
-	procSetWindowRgn.Call(hwnd, rgn, 1)
+	x, y := notifyAnchor(w, h, scale)
 
 	notifyMu.Lock()
 	notifyTargetX, notifyTargetY = x, y
@@ -232,30 +333,29 @@ func notifyPresent(hwnd uintptr) {
 	procKillTimer.Call(hwnd, notifyTimerLife)
 	procKillTimer.Call(hwnd, notifyTimerAnim)
 	if already {
-		procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x0010|0x0040)
-		procInvalidateRect.Call(hwnd, 0, 1)
+		procSetWindowPos.Call(hwnd, notifyHwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), notifySwpNoActivate)
+		procSetLayeredAttr.Call(hwnd, 0, 255, notifyLwaAlpha)
+		procInvalidateRect.Call(hwnd, 0, 0)
 		procSetTimer.Call(hwnd, notifyTimerLife, notifyLifetime, 0)
 		return
 	}
-	startY := y + int(notifySlide*scale)
-	procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(startY), uintptr(w), uintptr(h), 0x0010|0x0040)
-	procShowWindow.Call(hwnd, notifySwShownoactivate)
-	procInvalidateRect.Call(hwnd, 0, 1)
-	procSetTimer.Call(hwnd, notifyTimerAnim, 16, 0)
+	startY := y + notifyOffset(0, false, scale)
+	procSetWindowPos.Call(hwnd, notifyHwndTopmost, uintptr(x), uintptr(startY), uintptr(w), uintptr(h), notifySwpNoActivate|notifySwpShowWindow)
+	procSetLayeredAttr.Call(hwnd, 0, 0, notifyLwaAlpha)
+	procInvalidateRect.Call(hwnd, 0, 0)
+	procSetTimer.Call(hwnd, notifyTimerAnim, 8, 0)
 }
 
 func notifyAnimStep(hwnd uintptr) {
 	notifyMu.Lock()
 	start, hiding, tx, ty := notifyAnimAt, notifyHiding, notifyTargetX, notifyTargetY
 	notifyMu.Unlock()
-	scale := float64(systemDPI()) / 96.0
-	p := float64(time.Since(start).Milliseconds()) / notifyAnimMs
+	scale := notifyDPIScale()
+	p := float64(time.Since(start).Microseconds()) / (notifyAnimMs * 1000)
 	e := notifyEase(p)
-	off := int(notifySlide * scale * (1 - e))
-	if hiding {
-		off = int(notifySlide * scale * e)
-	}
-	procSetWindowPos.Call(hwnd, 0, uintptr(tx), uintptr(ty+off), 0, 0, 0x0001|0x0004|0x0010)
+	off := notifyOffset(e, hiding, scale)
+	procSetWindowPos.Call(hwnd, 0, uintptr(tx), uintptr(ty+off), 0, 0, notifySwpNoSize|notifySwpNoZOrder|notifySwpNoActivate)
+	procSetLayeredAttr.Call(hwnd, 0, notifyAlpha(e, hiding), notifyLwaAlpha)
 	if p >= 1 {
 		procKillTimer.Call(hwnd, notifyTimerAnim)
 		if hiding {
@@ -274,24 +374,17 @@ func notifyDismiss(hwnd uintptr, clicked bool) {
 	notifyMu.Lock()
 	if !notifyVisible || notifyHiding {
 		notifyMu.Unlock()
-		if clicked {
-			notifyMu.Lock()
-			fn := notifyClickFn
-			notifyMu.Unlock()
-			if fn != nil {
-				go fn()
-			}
-		}
 		return
 	}
 	notifyHiding = true
 	notifyAnimAt = time.Now()
 	fn := notifyClickFn
+	sid := notifySessionID
 	notifyMu.Unlock()
 	procKillTimer.Call(hwnd, notifyTimerLife)
-	procSetTimer.Call(hwnd, notifyTimerAnim, 16, 0)
+	procSetTimer.Call(hwnd, notifyTimerAnim, 8, 0)
 	if clicked && fn != nil {
-		go fn()
+		go fn(sid)
 	}
 }
 
@@ -303,20 +396,22 @@ func notifyPaint(hwnd uintptr) {
 	}
 	var rc winRect
 	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-	bg, _, _ := procCreateSolidBrush.Call(notifyColSurface)
-	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), bg)
-	procDeleteObject.Call(bg)
+	scale := notifyDPIScale()
+	notifyGdiEnsure(scale)
 
-	scale := float64(systemDPI()) / 96.0
+	notifyGdiMu.Lock()
+	bg, okB, warnB, pen := notifyBgBrush, notifyOkBrush, notifyWarnBrs, notifyBorderPn
+	titleF, bodyF := notifyTitleFnt, notifyBodyFnt
+	notifyGdiMu.Unlock()
+
+	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), bg)
 	rad := int(14 * scale)
-	pen, _, _ := procCreatePen.Call(0, 1, notifyColBorder)
 	oldPen, _, _ := procSelectObject.Call(hdc, pen)
 	nullBrush, _, _ := procGetStockObject.Call(5)
 	oldBrush, _, _ := procSelectObject.Call(hdc, nullBrush)
 	procRoundRect.Call(hdc, 0, 0, uintptr(rc.r), uintptr(rc.b), uintptr(rad*2), uintptr(rad*2))
 	procSelectObject.Call(hdc, oldBrush)
 	procSelectObject.Call(hdc, oldPen)
-	procDeleteObject.Call(pen)
 	procSetBkMode.Call(hdc, 1)
 
 	notifyMu.Lock()
@@ -327,42 +422,34 @@ func notifyPaint(hwnd uintptr) {
 	dotR := int(5 * scale)
 	dotX := pad + dotR
 	dotY := pad + int(9*scale)
-	dotCol := uintptr(notifyColOk)
+	db := okB
 	if warn {
-		dotCol = notifyColWarn
+		db = warnB
 	}
-	db, _, _ := procCreateSolidBrush.Call(dotCol)
 	oldB, _, _ := procSelectObject.Call(hdc, db)
 	nullPen, _, _ := procGetStockObject.Call(8)
 	oldP, _, _ := procSelectObject.Call(hdc, nullPen)
 	procEllipse.Call(hdc, uintptr(dotX-dotR), uintptr(dotY-dotR), uintptr(dotX+dotR), uintptr(dotY+dotR))
 	procSelectObject.Call(hdc, oldP)
 	procSelectObject.Call(hdc, oldB)
-	procDeleteObject.Call(db)
 
 	textX := int32(pad + int(18*scale))
-	notifyDrawText(hdc, title, -int(14*scale), 600, notifyColTitle,
+	notifyDrawText(hdc, title, titleF, notifyColTitle,
 		winRect{textX, int32(pad - int(2*scale)), rc.r - int32(pad), int32(pad) + int32(20*scale)},
 		notifyDtSingleline|notifyDtEndEllipsis|notifyDtNoprefix)
-	notifyDrawText(hdc, body, -int(12*scale), 400, notifyColBody,
+	notifyDrawText(hdc, body, bodyF, notifyColBody,
 		winRect{textX, int32(pad) + int32(24*scale), rc.r - int32(pad), rc.b - int32(pad/2)},
 		notifyDtWordbreak|notifyDtEndEllipsis|notifyDtNoprefix)
 	procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 }
 
-func notifyDrawText(hdc uintptr, text string, height, weight int, color uintptr, rc winRect, format uintptr) {
-	if text == "" {
+func notifyDrawText(hdc uintptr, text string, font, color uintptr, rc winRect, format uintptr) {
+	if text == "" || font == 0 {
 		return
 	}
-	face, _ := windows.UTF16PtrFromString("Microsoft YaHei UI")
-	font, _, _ := procCreateFontW.Call(
-		uintptr(height), 0, 0, 0, uintptr(weight), 0, 0, 0,
-		1, 0, 0, 0, 0, uintptr(unsafe.Pointer(face)),
-	)
 	old, _, _ := procSelectObject.Call(hdc, font)
 	procSetTextColor.Call(hdc, color)
 	t, _ := windows.UTF16PtrFromString(text)
 	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(t)), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), format)
 	procSelectObject.Call(hdc, old)
-	procDeleteObject.Call(font)
 }

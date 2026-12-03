@@ -36,13 +36,13 @@ var (
 )
 
 const (
-	mbIconError = 0x10
-	swShow      = 5
-	swRestore   = 9
-	gclpHIcon   = -14
-	gclpHIconSm = -34
-	dwmwaDark20 = 20
-	dwmwaDark19 = 19
+	mbIconError     = 0x10
+	swShow          = 5
+	swRestore       = 9
+	gclpHIcon       = -14
+	gclpHIconSm     = -34
+	dwmwaDark20     = 20
+	dwmwaDark19     = 19
 	dwmwaCornerPref = 33
 )
 
@@ -201,7 +201,33 @@ func (p *platform) ShowWindow(w desktop.Window) {
 		cmd = swRestore
 	}
 	_, _, _ = procShowWindow.Call(hwnd, cmd)
+	procBringToFront(hwnd)
+}
+
+var (
+	procGetForegroundWin = user32.NewProc("GetForegroundWindow")
+	procGetWindowThread  = user32.NewProc("GetWindowThreadProcessId")
+	procAttachThreadInpt = user32.NewProc("AttachThreadInput")
+	procGetCurrentThread = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCurrentThreadId")
+)
+
+func procBringToFront(hwnd uintptr) {
+	fg, _, _ := procGetForegroundWin.Call()
+	cur, _, _ := procGetCurrentThread.Call()
+	if fg == 0 || fg == hwnd {
+		_, _, _ = procSetForegroundWin.Call(hwnd)
+		return
+	}
+	fgThread, _, _ := procGetWindowThread.Call(fg, 0)
+	attached := false
+	if fgThread != 0 && fgThread != cur {
+		r, _, _ := procAttachThreadInpt.Call(cur, fgThread, 1)
+		attached = r != 0
+	}
 	_, _, _ = procSetForegroundWin.Call(hwnd)
+	if attached {
+		procAttachThreadInpt.Call(cur, fgThread, 0)
+	}
 }
 
 func isIconic(hwnd uintptr) bool {
@@ -271,12 +297,12 @@ func (p *platform) RunTray(icon []byte, onOpen func(), onExit func()) {
 	}, nil)
 }
 
-func (p *platform) Notify(title, body string, warn bool) {
-	slog.Info("desktop: tray notify", "title", title, "body", body, "warn", warn)
-	showNotifyPopup(title, body, warn)
+func (p *platform) Notify(title, body string, warn bool, sessionID string) {
+	slog.Info("desktop: tray notify", "title", title, "body", body, "warn", warn, "session", sessionID)
+	showNotifyPopup(title, body, warn, sessionID)
 }
 
-func (p *platform) SetNotifyClick(fn func()) { SetNotifyClick(fn) }
+func (p *platform) SetNotifyClick(fn func(string)) { SetNotifyClick(fn) }
 
 type window struct {
 	wv webview2.WebView
@@ -304,4 +330,8 @@ func (w *window) Dispatch(fn func()) {
 
 func (w *window) Navigate(url string) {
 	w.wv.Navigate(url)
+}
+
+func (w *window) Eval(js string) {
+	w.wv.Eval(js)
 }

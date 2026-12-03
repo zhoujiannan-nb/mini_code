@@ -150,9 +150,9 @@ func (p *platform) SetDarkTitleBar(w desktop.Window, dark bool) {
 
 func (p *platform) PrefersDark() bool { return false }
 
-func (p *platform) Notify(title, body string, warn bool) {}
+func (p *platform) Notify(title, body string, warn bool, sessionID string) {}
 
-func (p *platform) SetNotifyClick(fn func()) {}
+func (p *platform) SetNotifyClick(fn func(string)) {}
 
 func (p *platform) RunTray(icon []byte, onOpen func(), onExit func()) {
 	systray.Register(func() {
@@ -202,4 +202,8 @@ func (w *window) Dispatch(fn func()) {
 
 func (w *window) Navigate(url string) {
 	w.wv.Navigate(url)
+}
+
+func (w *window) Eval(js string) {
+	w.wv.Eval(js)
 }

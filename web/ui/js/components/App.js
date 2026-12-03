@@ -8,6 +8,7 @@ import {
   initWorkerBar, loadSessions, loadWorkers, loadStatus, loadChildren, loadJobs,
   updateTokenUsage, syncApprovals, loadUserAvatar, loadAgentAvatar,
   readSavedSession, saveSession, selectSession, resetToNew, detachWorkerForNewSession,
+  markUIBooted,
 } from "../lib/actions.js";
 import { connectEvents, disconnectEvents } from "../lib/sse.js";
 import { bindMarkdownLinks } from "../lib/markdown.js";
@@ -44,6 +45,8 @@ async function bootstrap() {
       selectSession(saved);
     } catch (e) { saveSession(null); }
   }
+  markUIBooted();
+  try { if (typeof window.mcNotifyReady === "function") window.mcNotifyReady(); } catch (e) {}
 }
 
 export function App() {

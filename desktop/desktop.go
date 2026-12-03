@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -32,6 +33,7 @@ type Window interface {
 	Bind(name string, fn interface{}) error
 	Dispatch(fn func())
 	Navigate(url string)
+	Eval(js string)
 }
 
 type WindowOptions struct {
@@ -50,8 +52,8 @@ type Platform interface {
 	SetDarkTitleBar(w Window, dark bool)
 	PrefersDark() bool
 	RunTray(icon []byte, onOpen func(), onExit func())
-	Notify(title, body string, warn bool)
-	SetNotifyClick(fn func())
+	Notify(title, body string, warn bool, sessionID string)
+	SetNotifyClick(fn func(sessionID string))
 }
 
 type Deps struct {
@@ -66,10 +68,19 @@ type appState struct {
 
 	mu       sync.Mutex
 	current  Window
+	pending  string
 	openCh   chan struct{}
 	closeCh  chan struct{}
 	closed   bool
 	quitOnce sync.Once
+}
+
+func (a *appState) takePending() string {
+	a.mu.Lock()
+	sid := a.pending
+	a.pending = ""
+	a.mu.Unlock()
+	return sid
 }
 
 func (a *appState) setCurrent(w Window) {
@@ -110,14 +121,45 @@ func (a *appState) handleShow() {
 	w := a.current
 	closed := a.closed
 	a.mu.Unlock()
+	if closed {
+		return
+	}
 	if w != nil {
 		a.platform.ShowWindow(w)
 		return
 	}
+	a.requestOpen()
+}
+
+func (a *appState) handleNotifyClick(sessionID string) {
+	a.mu.Lock()
+	w := a.current
+	closed := a.closed
+	if sessionID != "" {
+		a.pending = sessionID
+	}
+	a.mu.Unlock()
 	if closed {
 		return
 	}
+	if w != nil {
+		a.platform.ShowWindow(w)
+		if sessionID != "" {
+			a.takePending()
+			a.focusSession(w, sessionID)
+		}
+		return
+	}
 	a.requestOpen()
+}
+
+func (a *appState) focusSession(w Window, sessionID string) {
+	b, err := json.Marshal(sessionID)
+	if err != nil {
+		return
+	}
+	js := "window.__mcOpenSession && window.__mcOpenSession(" + string(b) + ")"
+	w.Dispatch(func() { w.Eval(js) })
 }
 
 func isMiniCodeServing(healthURL string) bool {
@@ -209,7 +251,7 @@ func Run(args []string, d Deps) {
 		closeCh:  make(chan struct{}),
 	}
 
-	platform.SetNotifyClick(app.handleShow)
+	platform.SetNotifyClick(app.handleNotifyClick)
 
 	if rt != nil {
 		rt.WatchTaskEnds(func(sessionID, title string, interrupted bool) {
@@ -224,9 +266,9 @@ func Run(args []string, d Deps) {
 				}
 			}
 			if interrupted {
-				platform.Notify(title+" 已停止", "点击打开 Mini Code", true)
+				platform.Notify(title+" 已停止", "点击查看该会话", true, sessionID)
 			} else {
-				platform.Notify(title+" 已完成", "点击打开 Mini Code", false)
+				platform.Notify(title+" 已完成", "点击查看该会话", false, sessionID)
 			}
 		})
 	}
@@ -270,6 +312,13 @@ func Run(args []string, d Deps) {
 		platform.SetDarkTitleBar(w, platform.PrefersDark())
 		_ = w.Bind("mcSetDarkTitleBar", func(dark bool) {
 			w.Dispatch(func() { platform.SetDarkTitleBar(w, dark) })
+		})
+		_ = w.Bind("mcNotifyReady", func() {
+			sid := app.takePending()
+			if sid == "" {
+				return
+			}
+			w.Dispatch(func() { app.focusSession(w, sid) })
 		})
 		w.Navigate(app.url)
 		w.Run()

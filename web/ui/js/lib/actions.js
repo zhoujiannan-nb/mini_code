@@ -6,6 +6,7 @@ import { nav } from "./nav.js";
 export const LS_SESSION_KEY = "mini_code.current_session";
 export const LS_WORKER_KEY = "mini_code.worker";
 export const WK_OTHER = "w-other";
+export const WK_ARCHIVED = "w-archived";
 
 export function readSavedSession() {
   try { return localStorage.getItem(LS_SESSION_KEY); } catch (e) { return null; }
@@ -16,7 +17,7 @@ export function saveSession(id) {
 
 export function workerBuckets() {
   const state = getState();
-  return (state.workers || []).filter((x) => !x.builtin).slice();
+  return (state.workers || []).filter((x) => !x.builtin || x.worker_id === WK_ARCHIVED).slice();
 }
 
 export function workerBucketId() {
@@ -258,7 +259,7 @@ export async function resyncSessionWorker(sid) {
 
 export async function switchWorker(id) {
   const changed = id !== workerBucketId();
-  setState({ worker: id, workerMenuOpen: false });
+  setState({ worker: id, workerMenuOpen: false, selMode: false, selIds: [] });
   rememberWorker(id);
   await loadSessions(null, true);
   if (!changed) return;
@@ -533,6 +534,11 @@ export async function renameSession(id, currentTitle) {
 }
 
 export async function deleteSession(id, title) {
+  const s = (getState().sessions || []).find((x) => x.session_id === id);
+  if (s && s.worker_id !== WK_ARCHIVED) {
+    toast("只有已归档的会话才能删除;先点归档,再到「已归档」里删", "err");
+    return;
+  }
   if (!confirm("确定删除该会话?(消息将一并删除)")) return;
   try {
     await api(ROUTES.session(id), { method: "DELETE" });
@@ -540,6 +546,87 @@ export async function deleteSession(id, title) {
     await loadSessions();
     toast("会话已删除", "ok");
   } catch (err) { toast("删除失败:" + err.message, "err"); }
+}
+
+export async function archiveSession(id, archived) {
+  try {
+    await api(ROUTES.archive(id), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ archived: !!archived }),
+    });
+    if (getState().current === id) resetToNew();
+    await loadSessions();
+    await loadWorkers();
+    toast(archived ? "已归档,可在「已归档」分桶里恢复或删除" : "已恢复到「其他」", "ok");
+  } catch (err) {
+    toast((archived ? "归档失败:" : "恢复失败:") + err.message, "err");
+    await loadSessions();
+  }
+}
+
+export function enterSelMode() {
+  setState({ selMode: true, selIds: [] });
+}
+
+export function exitSelMode() {
+  setState({ selMode: false, selIds: [] });
+}
+
+export function toggleSel(id) {
+  const st = getState();
+  if (!st.selMode) return;
+  const has = st.selIds.includes(id);
+  setState({ selIds: has ? st.selIds.filter((x) => x !== id) : st.selIds.concat([id]) });
+}
+
+export function selAllVisible(ids) {
+  const st = getState();
+  const allIn = ids.length > 0 && ids.every((id) => st.selIds.includes(id));
+  setState({ selIds: allIn ? [] : ids.slice() });
+}
+
+function bulkSummary(r, verb) {
+  const ok = r.ok_count || 0;
+  const failed = r.failed || [];
+  if (!failed.length) {
+    toast(verb + "完成:" + ok + " 个会话", "ok");
+    return;
+  }
+  const first = failed[0];
+  toast(verb + "完成 " + ok + " 个,失败 " + failed.length + " 个:" + (first.error || ""), failed.length && !ok ? "err" : "");
+}
+
+export async function bulkAction(action) {
+  const st = getState();
+  const ids = st.selIds.slice();
+  if (!ids.length || st.bulkBusy) return;
+  const inArchived = workerBucketId() === WK_ARCHIVED;
+  if (action === "delete") {
+    if (!inArchived) {
+      toast("只有已归档的会话才能删除;先批量归档,再到「已归档」里批量删除", "err");
+      return;
+    }
+    if (!confirm("确定删除选中的 " + ids.length + " 个已归档会话?(消息将一并删除,不可恢复)")) return;
+  }
+  setState({ bulkBusy: true });
+  try {
+    const r = await api(ROUTES.sessionsBulk, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, session_ids: ids }),
+    });
+    if ((r.ok || []).includes(getState().current)) resetToNew();
+    setState({ selIds: [] });
+    await loadSessions();
+    await loadWorkers();
+    bulkSummary(r, action === "delete" ? "删除" : action === "archive" ? "归档" : "恢复");
+  } catch (err) {
+    toast("批量操作失败:" + err.message, "err");
+    await loadSessions();
+  } finally {
+    setState({ bulkBusy: false });
+  }
 }
 
 export async function setModeTo(next) {
@@ -778,6 +865,31 @@ export async function saveAgentAvatar(dataURL) {
 }
 
 nav.selectSession = selectSession;
+
+let notifyWanted = null;
+let uiBooted = false;
+
+export function markUIBooted() {
+  uiBooted = true;
+  flushNotifyJump();
+}
+
+export function openSessionFromNotify(sid) {
+  if (!sid) return;
+  notifyWanted = String(sid);
+  flushNotifyJump();
+}
+
+function flushNotifyJump() {
+  if (!uiBooted || !notifyWanted) return;
+  const sid = notifyWanted;
+  notifyWanted = null;
+  selectSession(sid);
+}
+
+if (typeof window !== "undefined") {
+  window.__mcOpenSession = openSessionFromNotify;
+}
 
 export const THINKING_PROVIDERS = new Set(["deepseek", "sglang", "vllm"]);
 export const THINK_SCALE = {
