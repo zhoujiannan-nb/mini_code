@@ -17,7 +17,6 @@ import (
 	"github.com/user/mini_code/util"
 )
 
-
 const (
 	shellIdleLimit  = 30 * time.Minute
 	shellStartWait  = 15 * time.Second
@@ -29,7 +28,7 @@ const (
 type runKind int
 
 const (
-	kindOK      runKind = iota
+	kindOK runKind = iota
 	kindPreStart
 	kindTimeout
 	kindCancel
@@ -68,7 +67,6 @@ type persistentShell struct {
 	errFeed func(string)
 }
 
-
 var shellTracker = struct {
 	mu   sync.Mutex
 	live map[*persistentShell]struct{}
@@ -101,7 +99,6 @@ func shellReaper() {
 		}
 	}
 }
-
 
 func (ps *persistentShell) start() error {
 	if ps.started {
@@ -182,7 +179,6 @@ func (ps *persistentShell) teardownLocked() {
 	ps.started = false
 }
 
-
 func (ps *persistentShell) tokens() (a, b, d string) {
 	pid, n := os.Getpid(), ps.seq
 	return fmt.Sprintf("__MCS1_%d_%d__", pid, n),
@@ -238,7 +234,6 @@ func (ps *persistentShell) exchange(ctx context.Context, payload, a, b, d string
 		}
 	}
 }
-
 
 type persistentReport struct {
 	out         shellOutcome
@@ -367,7 +362,6 @@ func (ps *persistentShell) runLocked(ctx context.Context, command, line string, 
 	return res, nil
 }
 
-
 func (t *ExecTool) Close() error {
 	if p := t.takePool(); p != nil {
 		p.close()
@@ -441,9 +435,9 @@ func (t *ExecTool) noteShellFailure() {
 type persistentOutcome struct {
 	text     string
 	fallback bool
-	bad bool
-	outcome shellOutcome
-	ran     bool
+	bad      bool
+	outcome  shellOutcome
+	ran      bool
 }
 
 func (t *ExecTool) runOnShell(ctx context.Context, command, cwd string, timeoutSec int, sink func(string)) persistentOutcome {
@@ -498,7 +492,6 @@ func (t *ExecTool) runOnShell(ctx context.Context, command, cwd string, timeoutS
 	return res
 }
 
-
 var reForLoopVar = regexp.MustCompile(`(?i)^\s*for\s+%[a-z]\b`)
 
 func persistentSafeInline(command string) bool {
@@ -508,17 +501,92 @@ func persistentSafeInline(command string) bool {
 	if strings.IndexByte(command, 0) >= 0 {
 		return false
 	}
+	if !cmdInlineBalanced(command) {
+		return false
+	}
 	_, ok := encodeShellInput(command)
 	return ok
 }
 
+func cmdInlineBalanced(command string) bool {
+	lines := strings.Split(command, "\n")
+	multiline := len(lines) > 1
+	depth := 0
+	inQ := false
+	for _, ln := range lines {
+		ln = strings.TrimRight(ln, "\r")
+		t := strings.TrimRight(ln, " \t")
+		carets := 0
+		for strings.HasSuffix(t, "^") {
+			carets++
+			t = t[:len(t)-1]
+		}
+		if carets%2 == 1 {
+			return false
+		}
+		lineQ := 0
+		for i := 0; i < len(ln); i++ {
+			switch ln[i] {
+			case '"':
+				inQ = !inQ
+				lineQ++
+			case '(':
+				if !inQ {
+					depth++
+				}
+			case ')':
+				if !inQ && depth > 0 {
+					depth--
+				}
+			}
+		}
+		if multiline && lineQ%2 == 1 {
+			return false
+		}
+	}
+	return depth == 0
+}
+
 func buildModelPayload(command string) string {
+	lines := strings.Split(command, "\n")
 	var b strings.Builder
-	for _, ln := range strings.Split(command, "\n") {
-		b.WriteString(insertNulStdin(strings.TrimRight(ln, "\r")))
+	for i, ln := range lines {
+		ln = strings.TrimRight(ln, "\r")
+		if i == len(lines)-1 || !cmdLineContinues(ln) {
+			ln = insertNulStdin(ln)
+		}
+		b.WriteString(ln)
 		b.WriteString("\r\n")
 	}
 	return b.String()
+}
+
+func cmdLineContinues(line string) bool {
+	t := strings.TrimRight(line, " \t")
+	carets := 0
+	for strings.HasSuffix(t, "^") {
+		carets++
+		t = t[:len(t)-1]
+	}
+	if carets%2 == 1 {
+		return true
+	}
+	depth, inQ := 0, false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '"':
+			inQ = !inQ
+		case '(':
+			if !inQ {
+				depth++
+			}
+		case ')':
+			if !inQ && depth > 0 {
+				depth--
+			}
+		}
+	}
+	return depth > 0 || inQ
 }
 
 func insertNulStdin(line string) string {
@@ -618,7 +686,6 @@ func splitTop(s string, sep byte) []string {
 	return append(parts, s[start:])
 }
 
-
 func (ps *persistentShell) drainStderr() {
 	rd := bufio.NewReader(ps.errR)
 	for {
@@ -639,7 +706,6 @@ func (ps *persistentShell) drainStderr() {
 		}
 	}
 }
-
 
 var (
 	psWireOnce sync.Once
