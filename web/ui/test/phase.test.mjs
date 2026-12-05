@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { chatPhase, activityOf, phaseHeadline, PHASES } from "../js/lib/phase.js";
+import { chatPhase, activityOf, phaseHeadline, gapAfterWrite, PHASES } from "../js/lib/phase.js";
 import { makeToolStep, makeThinkStep } from "../js/lib/transcript.js";
 
 function st(extra) {
@@ -47,4 +47,28 @@ test("phase: 标题映射覆盖全部相位,未知相位回落正在执行", () 
   assert.equal(phaseHeadline("tool"), "正在执行");
   assert.equal(phaseHeadline("prefill"), "等待模型");
   assert.equal(phaseHeadline("whatever"), "正在执行");
+});
+
+test("phase: 刚写完文件后的空档不再误报 prefill,超过窗口才回落", () => {
+  const now = Date.now();
+  const w = (over) => makeToolStep({
+    name: "write", phase: "done", result: "ok",
+    t0: now - 10000 - (over || 0), durationSec: 1,
+  });
+  assert.equal(gapAfterWrite(st({ running: true, run: { steps: [w(0)] } }), now), true, "刚写完 10 秒内算工具空档");
+  assert.equal(chatPhase(st({ running: true, run: { steps: [w(0)] } }), now), "tool");
+  assert.equal(gapAfterWrite(st({ running: true, run: { steps: [w(200000)] } }), now), false, "超过 2 分钟的空档回落");
+  assert.equal(chatPhase(st({ running: true, run: { steps: [w(200000)] } }), now), "prefill");
+
+  const read = makeToolStep({ name: "read", phase: "done", result: "x", t0: now - 5000, durationSec: 1 });
+  assert.equal(gapAfterWrite(st({ running: true, run: { steps: [read] } }), now), false, "read 不算写类");
+
+  const old = makeToolStep({ name: "write", phase: "done", result: "ok", t0: 0 });
+  assert.equal(gapAfterWrite(st({ running: true, run: { steps: [old] } }), now), false, "没有计时起点就不猜");
+
+  const live = makeToolStep({ name: "write", phase: "run", t0: now - 1000 });
+  assert.equal(gapAfterWrite(st({ running: true, run: { steps: [live] } }), now), false, "还在跑不算空档");
+
+  assert.equal(gapAfterWrite(st({ running: true, live: { content: "答", reasoning: "" }, run: { steps: [w(0)] } }), now), false, "正文已在流就不算");
+  assert.equal(gapAfterWrite(st({ running: false, run: { steps: [w(0)] } }), now), false, "会话没在跑不算");
 });

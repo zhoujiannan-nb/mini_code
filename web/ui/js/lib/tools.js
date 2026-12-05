@@ -112,16 +112,20 @@ export function toolArgDisplay(name, args) {
   return { value: got.v, brief: brief };
 }
 
-export function toolWorkHint(name, args) {
+export function writeBodyOf(name, args) {
   const n = String(name || "").toLowerCase();
   if (!/write|append|edit|create|save|patch/.test(n)) return "";
   const o = toolArgsOf(args);
   if (!o) return "";
   const key = ["content", "new_text", "text", "new_string", "replacement"]
     .find((k) => typeof o[k] === "string" && o[k] !== "");
-  if (!key) return "";
-  const s = o[key];
-  const verb = /append/.test(n) ? "追加 " : "写入 ";
+  return key ? String(o[key]) : "";
+}
+
+export function toolWorkHint(name, args) {
+  const s = writeBodyOf(name, args);
+  if (!s) return "";
+  const verb = /append/.test(String(name || "").toLowerCase()) ? "追加 " : "写入 ";
   return verb + fmtBytes(byteLenOf(s)) + " · " + s.split("\n").length + " 行";
 }
 
@@ -318,10 +322,9 @@ export function stepTag(step, sessionRunning) {
   if (phase === "notrun") return { kind: "dim", text: "未执行", spin: false };
   if (phase === "lost") return { kind: "dim", text: "已执行·未收到回执", spin: false };
   const dur = step.durationSec || 0;
-  const len = step.result == null ? 0 : String(step.result).length;
-  return {
-    kind: "ok",
-    text: "✓ " + (dur >= 2 ? "总共 " + fmtRun(dur) + " · " : "") + len + " 字",
-    spin: false,
-  };
+  const head = dur >= 2 ? "总共 " + fmtRun(dur) + " · " : "";
+  const res = step.result == null ? "" : String(step.result);
+  const w = /^Error/.test(res) ? "" : toolWorkHint(step.name, step.args);
+  if (w) return { kind: "ok", text: "✓ " + head + w, spin: false };
+  return { kind: "ok", text: "✓ " + head + res.length + " 字", spin: false };
 }

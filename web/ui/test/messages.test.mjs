@@ -121,7 +121,7 @@ test("messages: 步骤摘要数步数、数思考、取最近一步", () => {
   assert.equal(g.count, 3, "折叠条上的 N 步包含思考步骤(与旧 DOM 数法一致)");
   assert.equal(g.thinkCount, 1);
   assert.equal(g.tools.length, 2);
-  assert.equal(g.lastHint, "最近 write_file · ✓ 2 字");
+  assert.equal(g.lastHint, "最近 write_file · ✓ 2 字", "write_file 参数是空串,算不出写入量,退回回执字数");
   assert.equal(groupSteps([]).lastHint, "");
 });
 

@@ -6,8 +6,9 @@ import {
   toolWorkHint, toolLivePreview, argsStreamPath, argsStreamBody,
   toolTimeoutSec, timeoutSecOf, isShellTool, SHELL_TIMEOUT_DEFAULT_SEC, SHELL_TIMEOUT_MAX_SEC,
   isTodoTool, todoItemsOf, todoStatusOf, TODO_ICON, TODO_STATUS_TEXT,
-  isGoalTool, goalLineOf,
+  isGoalTool, goalLineOf, stepTag,
 } from "../js/lib/tools.js";
+import { makeToolStep } from "../js/lib/transcript.js";
 
 test("tools: dsh 工具名各取到自己那个关键参数(文件类一律 file_path)", () => {
   const cases = [
@@ -103,6 +104,31 @@ test("tools: 写入量与运行中预览都认 file_path(dsh 的写类工具)", 
   assert.match(toolLivePreview("pwsh", '{"description":"跑测试","command":"npm test"}'), /command: npm test/);
   assert.equal(toolLivePreview("todo_write", '{"todos":[{"content":"a","status":"pending"}]}'), "");
   assert.match(toolLivePreview("todo_write", '{"todos":[{"content":"甲段'), /\[\{"content":"甲段/);
+});
+
+test("tools: 写类步骤的完成标签报写入量,不报回执字数", () => {
+  const body = "一行\n两行";
+  const step = makeToolStep({
+    name: "write",
+    args: JSON.stringify({ file_path: "D:/w/a.txt", content: body }),
+    phase: "done",
+    result: "<path>D:\\w\\a.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>",
+  });
+  const tag = stepTag(step, false);
+  assert.equal(tag.kind, "ok");
+  assert.match(tag.text, /^✓ 写入 \d+ B · 2 行$/, "完成标签用参数里的写入量");
+  assert.doesNotMatch(tag.text, /Created file|回执|字/, "不再把回执长度当字数");
+
+  const errStep = makeToolStep({
+    name: "write",
+    args: JSON.stringify({ file_path: "D:/w/a.txt", content: body }),
+    phase: "done",
+    result: "Error: invalid arguments: file_path must be a non-empty string",
+  });
+  assert.equal(stepTag(errStep, false).text, "✓ 62 字", "写失败时退回回执字数");
+
+  const readStep = makeToolStep({ name: "read", args: '{"file_path":"a.go"}', phase: "done", result: "内容" });
+  assert.equal(stepTag(readStep, false).text, "✓ 2 字", "非写类工具照旧报回执字数");
 });
 
 test("tools: 参数流里的路径认 file_path(path/target/dest 照旧)", () => {

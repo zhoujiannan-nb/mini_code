@@ -1,9 +1,9 @@
 import { h } from "preact";
-import { useState, useLayoutEffect, useRef } from "preact/hooks";
+import { useState, useLayoutEffect, useRef, useEffect } from "preact/hooks";
 import htm from "htm";
 
-import { useStore } from "../lib/store.js";
-import { chatPhase } from "../lib/phase.js";
+import { useStore, getState } from "../lib/store.js";
+import { chatPhase, gapAfterWrite } from "../lib/phase.js";
 import { memo } from "../lib/memo.js";
 import { Message, LiveMessage, PendingMessage, Placeholder } from "./Message.js";
 import { LiveSteps, StepsCard } from "./Steps.js";
@@ -26,6 +26,12 @@ export function Chat() {
   const current = useStore((s) => s.current);
   const jumpTick = useStore((s) => s.jumpTick);
   const phase = useStore(chatPhase);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (phase !== "prefill" && phase !== "compact") return undefined;
+    const t = setInterval(() => setTick((v) => v + 1), 2000);
+    return () => clearInterval(t);
+  }, [phase]);
 
   const [visible, setVisible] = useState(HIST_PAGE);
   const boxRef = useRef(null);
@@ -72,7 +78,8 @@ export function Chat() {
   const shown = rows.length > visible ? rows.slice(rows.length - visible) : rows;
   const folded = runSteps.filter((s) => s.folded);
   const liveSteps = runSteps.filter((s) => !s.folded);
-  const showWait = phase === "prefill" || phase === "compact";
+  const waitPhase = gapAfterWrite(getState()) ? "tool" : phase;
+  const showWait = waitPhase === "prefill" || waitPhase === "compact";
   const empty = rows.length === 0 && !live && !pending && runSteps.length === 0 && !compacting;
 
   return html`<div class="messages-wrap">
@@ -80,7 +87,7 @@ export function Chat() {
       ${rows.length > visible ? html`<div class="load-older" />` : null}
       <${MessageList} rows=${shown} />
       ${folded.length ? html`<${StepsCard} steps=${folded} />` : null}
-      <${LiveSteps} steps=${liveSteps} running=${running} phase=${phase} />
+      <${LiveSteps} steps=${liveSteps} running=${running} phase=${waitPhase} />
       ${live ? html`<${LiveMessage} live=${live} compacting=${compacting} />` : null}
       ${showWait ? html`<${PendingMessage} compacting=${compacting} startedAt=${(pending && pending.startedAt) || 0} />` : null}
       ${empty ? html`<${Placeholder} />` : null}

@@ -405,7 +405,8 @@ export async function send(text, images) {
   }
   if ((!text && images.length === 0) || state.running) return false;
   const st = state;
-  dispatch({ type: "userMessage", text, images });
+  const newSession = !st.current;
+  dispatch({ type: "userMessage", text, images, started: !newSession });
   setState({ sending: true });
   clearTimeout(sendingTimer);
   sendingTimer = setTimeout(() => setState({ sending: false }), 8000);
@@ -455,7 +456,7 @@ export async function sendCompact(instruction) {
       toast("压缩已排队,下一轮开始前执行", "ok");
       return true;
     }
-    dispatch({ type: "userMessage", text: "@compact" + (instruction ? " " + instruction : ""), images: [] });
+    dispatch({ type: "userMessage", text: "@compact" + (instruction ? " " + instruction : ""), images: [], started: true });
     toast("压缩已开始,正在生成摘要…", "ok");
     const deadline = Date.now() + 180000;
     const watch = () => {
@@ -482,7 +483,7 @@ export async function sendSteer(text) {
   text = String(text == null ? "" : text).trim();
   const st = getState();
   if (!text || !st.current) return false;
-  dispatch({ type: "userMessage", text, images: [] });
+  dispatch({ type: "userMessage", text, images: [], started: true });
   try {
     const r = await api(ROUTES.messages, {
       method: "POST",

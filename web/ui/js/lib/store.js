@@ -195,7 +195,7 @@ export function reduce(st, action) {
         rows: st.rows.concat([row]),
         live: null,
         pending: { startedAt: Date.now() },
-        running: true,
+        running: !!action.started,
         sending: true,
       });
     }
