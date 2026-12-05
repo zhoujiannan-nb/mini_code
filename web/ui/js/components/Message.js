@@ -9,6 +9,7 @@ import { noticeOf } from "../lib/transcript.js";
 import { useStore, setState } from "../lib/store.js";
 import { StepStrip, StepsCard } from "./Steps.js";
 import { ThinkBox } from "./ThinkBox.js";
+import { LiveMdBody } from "./LiveMd.js";
 
 const html = htm.bind(h);
 
@@ -95,7 +96,7 @@ export function LiveMessage({ live, compacting }) {
         <span class="live-ind"><span class="pulse"></span>${ind}</span>
       </div>
       ${reasoning ? html`<${ThinkBox} text=${reasoning} live=${true} />` : null}
-      ${content ? html`<div class="m-text md" dangerouslySetInnerHTML=${{ __html: mdToHtml(content) }} />` : null}
+      ${content ? html`<${LiveMdBody} text=${content} cls="m-text" />` : null}
     </div>
   </div>`;
 }

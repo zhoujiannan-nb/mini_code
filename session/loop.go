@@ -1296,7 +1296,7 @@ func newStreamFlusher(onReply func(content string, reasoning string)) *streamFlu
 }
 
 func (f *streamFlusher) start() {
-	f.ticker = time.NewTicker(50 * time.Millisecond)
+	f.ticker = time.NewTicker(120 * time.Millisecond)
 	f.done = make(chan struct{})
 	go func() {
 		for {

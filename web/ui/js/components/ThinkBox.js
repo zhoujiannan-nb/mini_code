@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import htm from "htm";
 
 import { mdToHtml } from "../lib/markdown.js";
+import { LiveMdBody } from "./LiveMd.js";
 
 const html = htm.bind(h);
 
@@ -36,7 +37,9 @@ export function ThinkBox({ text, live }) {
       <span class="tb-n">${Array.from(body).length} 字</span>
       ${live ? html`<span class="tb-live"><span class="pulse"></span>思考中</span>` : null}
     </div>
-    <div class="think-box-body md" ref=${boxRef} onWheel=${onWheel}
-      dangerouslySetInnerHTML=${{ __html: mdToHtml(body) }} />
+    ${live
+      ? html`<${LiveMdBody} text=${body} cls="think-box-body" boxRef=${boxRef} onWheel=${onWheel} />`
+      : html`<div class="think-box-body md" ref=${boxRef} onWheel=${onWheel}
+          dangerouslySetInnerHTML=${{ __html: mdToHtml(body) }} />`}
   </div>`;
 }

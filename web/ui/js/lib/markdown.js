@@ -224,6 +224,30 @@ function buildList(items) {
   while (stack.length) closeTop();
   return html;
 }
+export function mdLiveSplit(src) {
+  const s = String(src == null ? "" : src);
+  let cut = s.lastIndexOf("\n\n");
+  cut = cut < 0 ? 0 : cut + 2;
+  const lines = s.split("\n");
+  let open = false, och = "", olen = 0, openLine = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (!open) {
+      const f = lines[i].match(/^\s{0,3}(`{3,}|~{3,})\s*[^\s`]*\s*$/);
+      if (f) { open = true; och = f[1][0]; olen = f[1].length; openLine = i; }
+    } else {
+      const c = lines[i].match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+      if (c && c[1][0] === och && c[1].length >= olen) open = false;
+    }
+  }
+  if (open) {
+    let pre = 0;
+    for (let i = 0; i < openLine; i++) pre += lines[i].length + 1;
+    if (cut > pre) cut = pre;
+  }
+  if (cut <= 0) return { settled: "", tail: s };
+  return { settled: s.slice(0, cut), tail: s.slice(cut) };
+}
+
 export function mdToHtml(src) {
   const raw = String(src == null ? "" : src).replace(/\r\n?/g, "\n");
   if (!raw.trim()) return "";
