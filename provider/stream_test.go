@@ -90,6 +90,50 @@ func TestChatStreamAggregatesContent(t *testing.T) {
 	}
 }
 
+func TestChatStreamReasoningFieldVariant(t *testing.T) {
+	srv, mc := newTestStreamServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		fmt.Fprint(w, sseEvent(`{"choices":[{"delta":{"role":"assistant","content":""}}]}`))
+		fmt.Fprint(w, sseEvent(`{"choices":[{"delta":{"reasoning":"The user asked"}}]}`))
+		fmt.Fprint(w, sseEvent(`{"choices":[{"delta":{"reasoning":" in Chinese"}}]}`))
+		fmt.Fprint(w, sseEvent(`{"choices":[{"delta":{"content":"2"}}]}`))
+		fmt.Fprint(w, sseEvent(`{"choices":[{"delta":{},"finish_reason":"stop"}]}`))
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+	defer srv.Close()
+
+	resp, err := mc.ChatStream(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.ReasoningContent != "The user asked in Chinese" {
+		t.Errorf("reasoning = %q, want %q", resp.ReasoningContent, "The user asked in Chinese")
+	}
+	if resp.Content != "2" {
+		t.Errorf("content = %q, want 2", resp.Content)
+	}
+}
+
+func TestChatStreamReasoningFieldsDoNotDoubleCount(t *testing.T) {
+	srv, mc := newTestStreamServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		fmt.Fprint(w, sseEvent(`{"choices":[{"delta":{"reasoning_content":"A","reasoning":"B"}}]}`))
+		fmt.Fprint(w, sseEvent(`{"choices":[{"delta":{"content":"x"},"finish_reason":"stop"}]}`))
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+	defer srv.Close()
+
+	resp, err := mc.ChatStream(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.ReasoningContent != "A" {
+		t.Errorf("reasoning = %q, want A (reasoning_content wins per chunk, no doubling)", resp.ReasoningContent)
+	}
+}
+
 func TestChatStreamToolCalls(t *testing.T) {
 	srv, mc := newTestStreamServer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

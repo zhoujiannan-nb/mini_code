@@ -45,6 +45,7 @@ type chatCompletion struct {
 		Message struct {
 			Content          string     `json:"content"`
 			ReasoningContent string     `json:"reasoning_content"`
+			Reasoning        string     `json:"reasoning"`
 			ToolCalls        []ToolCall `json:"tool_calls"`
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
@@ -267,9 +268,13 @@ func (mc *ModelClient) Chat(ctx context.Context, messages []Message, tools []Too
 		}
 
 		ch := completion.Choices[0]
+		reason := ch.Message.ReasoningContent
+		if reason == "" {
+			reason = ch.Message.Reasoning
+		}
 		return &ChatResponse{
 			Content:          ch.Message.Content,
-			ReasoningContent: ch.Message.ReasoningContent,
+			ReasoningContent: reason,
 			ToolCalls:        ch.Message.ToolCalls,
 			FinishReason:     ch.FinishReason,
 			Usage:            completion.Usage,

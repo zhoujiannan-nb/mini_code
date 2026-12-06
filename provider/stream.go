@@ -17,6 +17,7 @@ type streamDelta struct {
 		Delta struct {
 			Content          string                `json:"content"`
 			ReasoningContent string                `json:"reasoning_content"`
+			Reasoning        string                `json:"reasoning"`
 			ToolCalls        []streamDeltaToolCall `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
@@ -192,7 +193,11 @@ func (mc *ModelClient) readStream(ctx context.Context, body io.Reader, onChunk f
 		}
 		ch := delta.Choices[0]
 		acc.content += ch.Delta.Content
-		acc.reasoning += ch.Delta.ReasoningContent
+		reason := ch.Delta.ReasoningContent
+		if reason == "" {
+			reason = ch.Delta.Reasoning
+		}
+		acc.reasoning += reason
 		acc.mergeToolCalls(ch.Delta.ToolCalls)
 		if ch.FinishReason != "" {
 			acc.finishReason = ch.FinishReason
@@ -201,7 +206,7 @@ func (mc *ModelClient) readStream(ctx context.Context, body io.Reader, onChunk f
 		if delta.Usage != nil {
 			acc.usage = delta.Usage
 		}
-		if onChunk != nil && (ch.Delta.Content != "" || ch.Delta.ReasoningContent != "" || len(ch.Delta.ToolCalls) > 0) {
+		if onChunk != nil && (ch.Delta.Content != "" || reason != "" || len(ch.Delta.ToolCalls) > 0) {
 			onChunk(StreamChunk{Content: acc.content, ReasoningContent: acc.reasoning, ToolCalls: acc.progressSnapshot()})
 		}
 	}
