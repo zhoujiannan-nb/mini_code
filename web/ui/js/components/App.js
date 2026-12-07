@@ -99,17 +99,18 @@ export function App() {
     };
     window.addEventListener("keydown", onHotkey);
 
-    const onBlur = () => document.body.classList.add("win-blur");
-    const onFocus = () => document.body.classList.remove("win-blur");
-    window.addEventListener("blur", onBlur);
-    window.addEventListener("focus", onFocus);
+    const syncWinBlur = () => {
+      document.body.classList.toggle("win-blur", document.hidden);
+    };
+    document.addEventListener("visibilitychange", syncWinBlur);
+    syncWinBlur();
 
     return () => {
       clearInterval(slow);
       document.removeEventListener("click", onDocClick);
       window.removeEventListener("keydown", onHotkey);
-      window.removeEventListener("blur", onBlur);
-      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", syncWinBlur);
+      document.body.classList.remove("win-blur");
       disconnectEvents();
     };
   }, []);
