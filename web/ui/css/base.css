@@ -1,6 +1,7 @@
   :root {
-   --edge: #e4e4e7;        
-   --bg: #ffffff;          
+   --edge: #e4e4e7;
+   --bg: #ffffff;
+   --chat-bg: #ececef;
    --surface: #ffffff;     
    --surface2: #f4f4f5;    
    --surface-a: rgba(255,255,255,.88);
@@ -87,8 +88,9 @@
   }
   html[data-theme="dark"] {
     color-scheme: dark;
-    --edge: #4c5052;    
-    --bg: #2b2b2b;      
+    --edge: #4c5052;
+    --bg: #2b2b2b;
+    --chat-bg: #2b2b2b;
     --surface: #323232; 
     --surface2: #3c3f41;
     --surface-a: rgba(50,50,52,.86);
