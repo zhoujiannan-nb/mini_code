@@ -14,21 +14,29 @@ const (
 	gwlWndproc = -4
 	gwlStyle   = -16
 
-	wmSize         = 0x0005
-	wmDestroy      = 0x0002
-	wmNCCalcSiz    = 0x0083
-	wmNCHitTest    = 0x0084
-	wmNCLButtonDown  = 0x00A1
-	wmClose        = 0x0010
-	wmParentNotify = 0x0091
-	wmTimer        = 0x0113
-	wmnCreate      = 0x0001
-	wmnDestroy     = 0x0002
+	wmSize          = 0x0005
+	wmDestroy       = 0x0002
+	wmNCCalcSiz     = 0x0083
+	wmNCHitTest     = 0x0084
+	wmNCLButtonDown = 0x00A1
+	wmClose         = 0x0010
+	wmParentNotify  = 0x0091
+	wmTimer         = 0x0113
+	wmnCreate       = 0x0001
+	wmnDestroy      = 0x0002
 
 	htTransparent = ^uintptr(0)
 
-	htClient  = 1
-	htCaption = 2
+	htClient      = 1
+	htCaption     = 2
+	htLeft        = 10
+	htRight       = 11
+	htTop         = 12
+	htTopLeft     = 13
+	htTopRight    = 14
+	htBottom      = 15
+	htBottomLeft  = 16
+	htBottomRight = 17
 
 	vkLButton = 0x01
 
@@ -51,6 +59,8 @@ const (
 	tbLogicalH  = 40
 	tbAppW      = 0
 	tbControlsW = 184
+
+	edgeResize = 8.0
 
 	childHookTimer = 0x4D43
 	childHookMs    = 300
@@ -175,8 +185,7 @@ func frameRootProc(ctx *framelessCtx, hwnd, msg, wp, lp uintptr) uintptr {
 	case wmNCCalcSiz:
 		if wp != 0 {
 			if !zoomed(hwnd) {
-				r, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
-				return r
+				return 0
 			}
 			lpLocal := lp
 			p := *(**ncCalcParams)(unsafe.Pointer(&lpLocal))
@@ -329,6 +338,32 @@ func frameHitTest(root uintptr, gx, gy int32) uintptr {
 func hitTestFrame(x, y, w, h float64, zoomed bool) uintptr {
 	if x < 0 || y < 0 || x >= w || y >= h {
 		return 0
+	}
+	if !zoomed {
+		if x < edgeResize && y < edgeResize {
+			return htTopLeft
+		}
+		if x >= w-edgeResize && y < edgeResize {
+			return htTopRight
+		}
+		if x < edgeResize && y >= h-edgeResize {
+			return htBottomLeft
+		}
+		if x >= w-edgeResize && y >= h-edgeResize {
+			return htBottomRight
+		}
+		if x < edgeResize {
+			return htLeft
+		}
+		if x >= w-edgeResize {
+			return htRight
+		}
+		if y < edgeResize {
+			return htTop
+		}
+		if y >= h-edgeResize {
+			return htBottom
+		}
 	}
 	if y < tbLogicalH && x >= tbAppW && x < w-tbControlsW {
 		return htCaption

@@ -1,6 +1,5 @@
 package desktopwin
 
-
 import (
 	"testing"
 	"unsafe"
@@ -26,17 +25,25 @@ func TestHitTestFrame(t *testing.T) {
 		want uintptr
 	}{
 		{"拖拽条", 300, 20, false, htCaption},
-		{"拖拽条贴顶", 300, 0, false, htCaption},
+		{"拖拽条贴顶", 300, 0, false, htTop},
 		{"拖拽条贴底部", 300, tbLogicalH - 1, false, htCaption},
 		{"拖拽条下方一格", 300, tbLogicalH, false, 0},
-		{"拖拽条左起点", tbAppW, 20, false, htCaption},
+		{"拖拽条左起点(左缘缩放优先)", 0, 20, false, htLeft},
 		{"右上钮组内(close 位)", w - 20, 20, false, 0},
-		{"右上角内沿", w - 1, 0, false, 0},
+		{"右上角内沿", w - 1, 0, false, htTopRight},
 		{"左侧并入拖拽带", 20, 20, false, htCaption},
 		{"右钮组左界外", w - tbControlsW - 1, 20, false, htCaption},
 		{"右钮组左界内", w - tbControlsW + 1, 20, false, 0},
 		{"正文", 640, 400, false, 0},
-		{"底部边缘", 640, h - 1, false, 0},
+		{"底部边缘", 640, h - 1, false, htBottom},
+		{"左缘中段", 4, 400, false, htLeft},
+		{"右缘中段", w - 4, 400, false, htRight},
+		{"顶缘中段", 640, 4, false, htTop},
+		{"底缘中段", 640, h - 4, false, htBottom},
+		{"左上角", 4, 4, false, htTopLeft},
+		{"右下角", w - 4, h - 4, false, htBottomRight},
+		{"左上角外沿(入拖拽带)", edgeResize, edgeResize, false, htCaption},
+		{"左缘刚出区", edgeResize, 400, false, 0},
 		{"左侧边框上方(负坐标)", -1, 5, false, 0},
 		{"越界右", w, 5, false, 0},
 		{"越界下", 5, h, false, 0},
@@ -44,6 +51,9 @@ func TestHitTestFrame(t *testing.T) {
 		{"最大化拖拽条", 300, 10, true, htCaption},
 		{"最大化右上钮组", w - 20, 10, true, 0},
 		{"最大化正文", 640, 400, true, 0},
+		{"最大化左缘不缩放", 4, 400, true, 0},
+		{"最大化顶缘拖拽", 640, 4, true, htCaption},
+		{"最大化底缘不缩放", 640, h - 4, true, 0},
 	} {
 		if got := hitTestFrame(c.x, c.y, w, h, c.zoom); got != c.want {
 			t.Errorf("%s: (%.1f,%.1f) zoom=%v 期望 %#x,实际 %#x", c.name, c.x, c.y, c.zoom, c.want, got)
@@ -133,7 +143,7 @@ func TestFrameHitTestClientMapping(t *testing.T) {
 		{"下外沿(真NC边框)", cxPhys, rc.b - 1, 0},
 		{"左上角边框", rc.l + 1, rc.t + 1, 0},
 		{"拖拽带中点", capProbeX, top20, htCaption},
-		{"拖拽带贴client顶", capProbeX, rc.t + borderY + 1, htCaption},
+		{"拖拽带贴client顶", capProbeX, rc.t + borderY + 1, htTop},
 		{"右上钮组 close 位", rc.r - borderX - px(20), top20, 0},
 		{"右上钮组 min 位", rc.r - borderX - px(20) - px(92), top20, 0},
 		{"左侧拖拽带(原三点位)", rc.l + borderX + px(20), top20, htCaption},
