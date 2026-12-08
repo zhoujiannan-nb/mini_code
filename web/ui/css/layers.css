@@ -1079,6 +1079,7 @@ html.frameless main { background: var(--frame-outer); }
 html.frameless .chat {
   border-radius: 18px; overflow: hidden;
   border: 1px solid var(--border);
+  box-shadow: 0 2px 14px rgba(18,18,22,.08);
   background: var(--bg);
 }
 html.frameless .chat-head { border-bottom: none; }
@@ -1142,7 +1143,7 @@ html.frameless .chat-head { gap: 8px; }
   word-break: break-all; max-height: 260px; overflow: auto; color: var(--ink-2);
 }
 
- html.frameless { --frame-outer: #ffffff; --seam: #ffffff; }
+ html.frameless { --frame-outer: var(--chat-bg); --seam: var(--chat-bg); }
  html.frameless[data-theme="dark"] { --frame-outer: #3c3f41; --seam: #3c3f41; }
  html.frameless #mc-titlebar { background: var(--frame-outer); border-bottom: none; }
  html.frameless aside { border-right: none; background: var(--frame-outer); }
