@@ -1,7 +1,7 @@
   :root {
    --edge: #e4e4e7;
    --bg: #ffffff;
-   --chat-bg: #e3e3e8;
+   --chat-bg: #d8d8de;
    --surface: #ffffff;     
    --surface2: #f4f4f5;    
    --surface-a: rgba(255,255,255,.88);
@@ -57,7 +57,7 @@
    --sh3: rgba(18,18,22,.08);
    --sh4: rgba(18,18,22,.11);
    --sh5: rgba(0,0,0,.24);
-   --scroll: #d4d4d8;
+   --scroll: #b9b9c0;
    --scroll-h: #a1a1aa;
    --ring: rgba(47,111,214,.32);
    --ring-soft: rgba(47,111,214,.14);

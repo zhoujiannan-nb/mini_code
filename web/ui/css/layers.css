@@ -303,7 +303,7 @@ html:not([data-theme="dark"]) .msg.ai .m-card {
   background: var(--surface);
   border-color: var(--border2);
   padding: 8px 12px 6px;
-  box-shadow: 0 1px 3px var(--sh2);
+  box-shadow: 0 2px 8px rgba(18,18,22,.10);
 }
 .msg.user .m-card {
   max-width: min(calc(var(--col-w) * .72), 82%);
