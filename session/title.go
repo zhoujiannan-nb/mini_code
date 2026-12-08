@@ -27,8 +27,13 @@ const (
 
 func titleRequest(goal string) provider.Message {
 	return provider.Message{Role: "user", Content: "Name the request below with a short title.\n\n" +
-		"Reply with the title alone on one line: 4-8 words (4 to 8 CJK characters), written in the language of " +
-		"the request, plain text — no quotes, no markdown, no prefix, no trailing punctuation, no code. " +
+		"The title names what the sender wants done — the concrete task or topic. " +
+		"It never labels the sender's tone, mood or manners: swearing, slang and typos are noise, not the subject; " +
+		"a rude push request is titled as a push request.\n" +
+		"Intent over tone, examples: \"& fucker push, man!\" → 推送代码; \"妈的又构建失败了,烦死\" → 修复构建失败.\n" +
+		"If no concrete task is stated, name the topic just as neutrally.\n\n" +
+		"Reply with the title alone on one line: 4 to 8 CJK characters (4-8 words in Latin scripts), " +
+		"written in the language of the request, plain text — no quotes, no markdown, no prefix, no trailing punctuation, no code. " +
 		"Do not answer or carry out the request below.\n\n" +
 		"Request:\n" + goal}
 }
