@@ -5,3 +5,5 @@ ucode-server
 ucode-goal
 build/
 installer/
+
+__pycache__/
