@@ -1,73 +1,126 @@
-# MiniCode Omni —— 摄像头 / 屏幕共享视觉输入 Demo
+# MiniCode Omni —— Computer Use 控制台（接管应用窗口）
 
-在 `omni` 分支上新增，不影响 `main`（7500 端口线上实例）的任何行为。
-Demo 独立运行在 **7510** 端口，使用隔离配置目录 `MINICODE_HOME=build/omni/home`。
+在 `omni` 分支上新增，不影响 `main`。把原来的摄像头 / 屏幕共享 Demo 升级为
+**computer use**：模型看某一个应用窗口的画面，只输出极简 JSON 控制字段，
+由宿主机真实执行点击 / 输入 / 按键 / 滚动。
+
+> 摄像头模块已按用户要求**彻底移除**（页面与后端都不再出现 getUserMedia / camera 模式）。
+
+## 两个入口，同一套执行器
+
+| 入口 | 位置 | 说明 |
+|---|---|---|
+| 控制台页面 | `http://127.0.0.1:7510/omni` | 独立实例（隔离 home），窗口选择 + 实时画面 + 单步/自动循环 |
+| 7500 线上实例的插件工具 | `~/.mini_code/plugins/computer-use/` | `cu_windows` / `cu_screen` / `cu_act` / `cu_run`，**零重启热加载** |
+
+两者共用 `examples/plugins/computer-use/engine.py`（截屏 / 动作解析 / SendInput 真实执行）。
 
 ## 启动
 
 ```powershell
-# 1) 通过 SSH 隧道把 gpu8 上的视觉 vLLM(9007) 映射到本机 19007
-ssh -N -L 19007:127.0.0.1:9007 gpu8
-
-# 2) 启动 omni 实例（独立 home，7510 端口）
-$env:MINICODE_HOME = "D:\project_ai\mini_code\build\omni\home"
-$env:OMNI_BASE_URL = "http://127.0.0.1:19007/v1"
-$env:OMNI_MODEL    = "qwen3.8-flash-next"
-$env:OMNI_API_KEY  = "demo"
-.\build\omni\mini_code_omni.exe web -p 7510
+.\omni_demo.ps1
+# 1) ssh -N -L 19007:127.0.0.1:9007 gpu8        （gpu8 视觉 vLLM 隧道）
+# 2) python engine.py serve --port 9022          （computer-use 引擎）
+# 3) mini_code_omni.exe web -p 7510              （控制台，隔离 MINICODE_HOME）
 ```
-
-或直接运行 `.\omni_demo.ps1`（自动拉起隧道 + 实例）。
 
 浏览器打开：**http://127.0.0.1:7510/omni**
 
-## 功能
+7500 实例的插件安装（不重启 7500）：
 
-### 1. 摄像头（`GET /omni` 左栏，getUserMedia）
-每 N 秒抓一帧降采样 JPEG → `POST /api/omni/frame {"mode":"camera"}` → 后端转发给
-视觉模型 → 返回 1–2 句中文即时描述（"拍到的即刻描述"）。
+```powershell
+$dst = "$env:USERPROFILE\.mini_code\plugins\computer-use"
+New-Item -ItemType Directory -Force -Path $dst | Out-Null
+Copy-Item examples\plugins\computer-use\{plugin.json,adapter.py,engine.py} $dst -Force
+# cu.json 写视觉模型端点（默认 http://127.0.0.1:19007/v1, qwen3.8-flash-next）
+```
 
-### 2. 屏幕共享（`GET /omni` 右栏，getDisplayMedia）
-抓当前屏幕帧 → `POST /api/omni/frame {"mode":"screen","prompt":"...","width":..,"height":..}` →
-模型只输出**极简 JSON 控制字段**：
+MiniCode 每次构建会话提示词都会重新 `plugin.Load()`，所以新目录会立刻出现在
+插件中心并注入 `cu_*` 工具，**无需重启 7500**。
+
+## 控制字段（模型只输出这一个 JSON）
 
 ```json
 {"action":"click","x":933,"y":325}
 {"action":"double_click","x":400,"y":200}
 {"action":"right_click","x":10,"y":20}
-{"action":"type","text":"Hello"}
-{"action":"key","key":"Enter"}
+{"action":"drag","x":100,"y":100,"x2":400,"y2":300}
+{"action":"type","text":"Hello 世界"}
+{"action":"key","key":"Ctrl+A"}
 {"action":"scroll","x":400,"y":300,"dy":-3}
 {"action":"wait"}
 {"action":"done","summary":"已完成"}
 ```
 
-后端会解析字段（容忍 ```json 围栏或前后废话），前端按钮 `下发执行` 调用
-`POST /api/omni/control/execute`。**Demo 阶段只在本页面内执行**（落在"页面内演示输入区"：
-click 显示落点并记住为 target，type 填充文本框，key 记录按键；scroll/wait/done 只确认），
-**不会触碰操作系统键鼠 / SendInput**。真实执行层（SendInput / xdotool）留作后续接入点。
+坐标是**窗口截图帧**里的像素（用户消息里带帧宽高）；引擎按
+`窗口rect × 帧缩放` 反算成屏幕物理像素，再做 `SetCursorPos + SendInput`。
+支持 DPI 多屏；测试时把目标窗口放到**副屏**，避免干扰主屏操作。
 
-### 三个 API
+## 控制台 API（7510）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/omni/status` | 视觉服务可达性 + 模型名 |
-| GET/PUT | `/api/omni/config` | 运行时改 `base_url` / `model` / `max_tokens`（不落盘） |
-| POST | `/api/omni/frame` | `{"mode":"camera"|"screen","image":"data:image/jpeg;base64,...","prompt":"...","width":W,"height":H}` |
-| POST | `/api/omni/control/execute` | 执行（demo：页面内演示输入区）解析后的控制 JSON |
-| GET | `/omni` | 独立 Demo 页面（摄像头 + 屏幕共享 + 事件流 + 指标） |
+| GET | `/api/omni/status` | 引擎健康 + 视觉模型可达性 |
+| GET/PUT | `/api/omni/config` | 改 `engine_url / base_url / model / max_tokens`（不落盘），并推给引擎 |
+| GET | `/api/omni/windows` | 枚举可见顶层窗口（hwnd / 标题 / 进程 / rect） |
+| POST | `/api/omni/select` | `{"hwnd":123}` 或 `{"window":"Chrome"}` 或 `{"proc":"notepad"}` 接管窗口 |
+| POST | `/api/omni/shot` | 截取当前目标窗口一帧 JPEG |
+| POST | `/api/omni/step` | `{"prompt":"点击登录","execute":true}` 单步：截屏→模型→执行 |
+| POST | `/api/omni/run` | `{"goal":"...","max_steps":8}` 后台自动循环（看→决策→执行→再看） |
+| POST | `/api/omni/stop` | 停止自动循环 |
+| GET | `/api/omni/state` | 循环状态 / 步骤 / 最近一帧（`?image=1` 带图） |
+| GET | `/omni` | Computer Use 控制台页面 |
 
-环境变量：`OMNI_BASE_URL`、`OMNI_API_KEY`、`OMNI_MODEL`、`OMNI_MAX_TOKENS`、`OMNI_TIMEOUT_SEC`。
+以上全部是薄代理，转到 `OMNI_ENGINE_URL`（默认 `http://127.0.0.1:9022`）的引擎 HTTP 服务。
 
-## 配置隔离
+## 引擎（engine.py）
 
-`config.GetConfigDir()` 支持 `MINICODE_HOME`：设置后配置/user-data/db/插件/日志全部写入该目录，
-未设置时行为与原来完全一致（`~/.mini_code`）。因此线上 7500 实例的配置与数据库不受影响。
+- 窗口枚举 `list_windows()`、按 hwnd / 标题片段 / 进程名选择 `find_window()`
+- 截屏 `capture_window()`：`PrintWindow(PW_RENDERFULLCONTENT)` 优先，空白帧回退 `ImageGrab`
+- 动作解析 `parse_control_json()`（容忍 ```json 围栏和前后废话）
+- 真实执行 `execute_action()`：`SetCursorPos` / `SendInput` / `mouse_event`（Unicode 文本可输中文）
+- 单步 `Engine.step()`；自动循环 `Engine.start_run()`（`done` 结束、连续 3 次同动作停止、可 `stop`）
+- HTTP 服务 `engine.py serve --port 9022`（`/health /windows /select /shot /step /run /stop /state /config`）
+
+## 插件工具（7500）
+
+| 工具 | 作用 |
+|---|---|
+| `cu_windows` | 列出可见窗口（JSON） |
+| `cu_screen` | 截目标窗口 → 存 `shots/screen_<hwnd>.jpg`，供 `read_image` 查看 |
+| `cu_act` | 在目标窗口上执行一个控制动作（帧坐标） |
+| `cu_run` | 自动循环（看→决策→执行），返回每步动作 + 执行结果 + 截图路径 |
+
+`shots/last.json` 记住最近截图的窗口与帧大小：后续 `cu_act` / `cu_run` 不带窗口
+参数时自动复用，并沿用同一 `max_side` 做坐标映射。
+
+## 环境变量
+
+`OMNI_BASE_URL`（默认 `http://127.0.0.1:19007/v1`）、`OMNI_ENGINE_URL`（默认 `http://127.0.0.1:9022`）、
+`OMNI_API_KEY`、`OMNI_MODEL`、`OMNI_MAX_TOKENS`、`OMNI_TIMEOUT_SEC`。
+插件侧还可写 `cu.json`（同名字段）。
 
 ## 测试
 
 ```powershell
-go test ./config ./web -count=1
+go test ./config ./web -run 'TestOmni' -count=1
 ```
-`web/omni_test.go` 覆盖：控制 JSON 解析、frame 转发（system/user/image_url/鉴权/模型名）、
-camera 模式不产生 action、输入校验、demo 执行器语义（click→target→type）、页面/状态接口。
+
+`web/omni_test.go` 用一个假引擎覆盖：状态（引擎/模型可达性）、windows 代理、
+select/shot/step/run/stop 转发与字段透传、引擎不可达 502、config 推送、页面
+**不含摄像头** 且包含 computer-use 必需端点。
+
+真实端到端验证（副屏的 tkinter 测试窗）：
+
+- 真实点击（`click x=293 y=277` → 按钮文字变成 `CLICKED`）
+- 真实输入（`type "hello 欧米伽 123"` → 输入框内容一致，Unicode 正常）
+- 真实组合键（`Ctrl+A` + `Backspace` 清空输入框）
+- 自动循环（`cu_run`：click 输入框 → type → done，模型 3 步 2.9s 完成）
+- 单步延迟：模型 530–700ms，总 1.1–1.5s（截屏 40–200ms）
+
+## 安全说明
+
+- 控制台「真实执行动作」勾选框控制 dry-run；`cu_run` 的 `execute=false` 同样只让模型决策不落键鼠。
+- 动作只作用于选定窗口（每次执行前 `SetForegroundWindow` 聚焦目标窗口）。
+- 无摄像头、无屏幕录制 API，仅截取目标窗口。
+- 测试或演示时把目标窗口放到副屏；主屏正在用的应用不会被碰到。

@@ -1,0 +1,1044 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Computer-use engine for MiniCode Omni.
+
+Takes over one application window on this Windows desktop:
+  * enumerate visible top-level windows (hwnd / title / process / rect)
+  * capture the target window as a downscaled JPEG (PrintWindow with a
+    screen-grab fallback)
+  * ask a vision model (OpenAI-compatible /chat/completions) for ONE tiny
+    JSON control action (click / double_click / right_click / drag / type /
+    key / scroll / wait / done)
+  * execute it for real with SendInput / SetCursorPos / mouse_event
+
+Two front-ends share the same core:
+  * `engine.py serve --port 9022` -> local HTTP JSON service (used by the
+    MiniCode web demo on /omni)
+  * `adapter.py <windows|screen|act|run>` -> stdin JSON / stdout text
+    (used by the MiniCode plugin tools on the 7500 instance)
+"""
+import base64
+import ctypes
+import io
+import json
+import os
+import sys
+import threading
+import time
+import urllib.request
+from ctypes import wintypes
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# ---------------------------------------------------------------------------
+# DPI / win32 setup
+# ---------------------------------------------------------------------------
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor DPI aware
+except Exception:
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+import win32gui
+import win32ui
+import win32con
+import win32process
+import win32api
+import psutil
+from PIL import Image, ImageGrab
+
+user32 = ctypes.windll.user32
+
+ULONG_PTR = ctypes.c_size_t
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG),
+                ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
+                ("dwExtraInfo", ULONG_PTR)]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD),
+                ("wParamH", wintypes.WORD)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+
+INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
+
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_WHEEL = 0x0800
+
+SW_RESTORE = 9
+
+
+def _send_inputs(inps):
+    n = len(inps)
+    arr = (INPUT * n)(*inps)
+    user32.SendInput(n, ctypes.byref(arr), ctypes.sizeof(INPUT))
+
+
+def _key_input(vk=0, scan=0, flags=0):
+    return INPUT(type=INPUT_KEYBOARD,
+                 u=_INPUTUNION(ki=KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags,
+                                             time=0, dwExtraInfo=0)))
+
+
+def _mouse_input(flags, data=0):
+    return INPUT(type=INPUT_MOUSE,
+                 u=_INPUTUNION(mi=MOUSEINPUT(dx=0, dy=0, mouseData=data,
+                                             dwFlags=flags, time=0, dwExtraInfo=0)))
+
+
+# ---------------------------------------------------------------------------
+# Window enumeration / targeting
+# ---------------------------------------------------------------------------
+SKIP_TITLES = {"Program Manager", "Windows 输入体验", "Windows Input Experience",
+               "Default IME", "MSCTFIME UI"}
+
+
+def list_windows():
+    out = []
+
+    def cb(hwnd, _):
+        if not win32gui.IsWindowVisible(hwnd):
+            return
+        title = win32gui.GetWindowText(hwnd)
+        if not title or title in SKIP_TITLES:
+            return
+        try:
+            cls = win32gui.GetClassName(hwnd)
+            rect = win32gui.GetWindowRect(hwnd)
+        except Exception:
+            return
+        l, t, r, b = [int(v) for v in rect]
+        # skip fully off-screen / minimized (-32000) windows
+        if r <= l or b <= t:
+            return
+        if l <= -16000 or t <= -16000:
+            return
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        except Exception:
+            pid = 0
+        try:
+            proc = psutil.Process(pid).name()
+        except Exception:
+            proc = "?"
+        out.append({
+            "hwnd": int(hwnd), "title": title, "class": cls,
+            "rect": [l, t, r, b], "w": r - l, "h": b - t,
+            "pid": int(pid), "proc": proc,
+            "minimized": bool(win32gui.IsIconic(hwnd)),
+        })
+
+    win32gui.EnumWindows(cb, None)
+    return out
+
+
+def find_window(selector=None, hwnd=None):
+    """Resolve a window from an explicit hwnd, or by title/proc/class substring."""
+    wins = list_windows()
+    if hwnd:
+        for w in wins:
+            if w["hwnd"] == int(hwnd):
+                return w
+        return None
+    if isinstance(selector, dict):
+        sel = selector
+    elif selector:
+        sel = {"title": str(selector)}
+    else:
+        sel = {}
+    want_hwnd = sel.get("hwnd")
+    if want_hwnd:
+        for w in wins:
+            if w["hwnd"] == int(want_hwnd):
+                return w
+    title = (sel.get("title") or "").strip().lower()
+    proc = (sel.get("proc") or "").strip().lower()
+    if title or proc:
+        hits = []
+        for w in wins:
+            ok = True
+            if title and title not in w["title"].lower():
+                ok = False
+            if proc and proc not in w["proc"].lower():
+                ok = False
+            if ok:
+                hits.append(w)
+        if hits:
+            # prefer non-minimized, then largest window
+            hits.sort(key=lambda w: (w["minimized"], -w["w"] * w["h"]))
+            return hits[0]
+        return None
+    # fall back to the current foreground window
+    h = win32gui.GetForegroundWindow()
+    for w in wins:
+        if w["hwnd"] == h:
+            return w
+    if wins:
+        wins.sort(key=lambda w: (w["minimized"], -w["w"] * w["h"]))
+        return wins[0]
+    return None
+
+
+def bring_to_front(hwnd, maximize=False):
+    try:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, SW_RESTORE)
+        if maximize and not win32gui.IsZoomed(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+    except Exception:
+        pass
+    time.sleep(0.05)
+    if win32gui.GetForegroundWindow() != hwnd:
+        try:
+            fg = win32gui.GetForegroundWindow()
+            cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+            fg_tid, _ = win32process.GetWindowThreadProcessId(fg)
+            attached = False
+            if fg_tid and fg_tid != cur_tid:
+                attached = bool(win32process.AttachThreadInput(fg_tid, cur_tid, True))
+            try:
+                user32.SetForegroundWindow(hwnd)
+                user32.BringWindowToTop(hwnd)
+                user32.SetActiveWindow(hwnd)
+            finally:
+                if attached:
+                    win32process.AttachThreadInput(fg_tid, cur_tid, False)
+        except Exception:
+            pass
+    time.sleep(0.12)
+    return win32gui.GetForegroundWindow() == hwnd
+
+
+# ---------------------------------------------------------------------------
+# Capture
+# ---------------------------------------------------------------------------
+def _print_window_bitmap(hwnd, w, h):
+    hwnd_dc = win32gui.GetWindowDC(hwnd)
+    if not hwnd_dc:
+        return None
+    mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
+    save_dc = mfc_dc.CreateCompatibleDC()
+    bmp = win32ui.CreateBitmap()
+    try:
+        bmp.CreateCompatibleBitmap(mfc_dc, w, h)
+        save_dc.SelectObject(bmp)
+        ok = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 2)  # PW_RENDERFULLCONTENT
+        info = bmp.GetInfo()
+        bits = bmp.GetBitmapBits(True)
+        im = Image.frombuffer("RGB", (info["bmWidth"], info["bmHeight"]), bits,
+                              "raw", "BGRX", 0, 1)
+        if ok:
+            return im
+        return None
+    except Exception:
+        return None
+    finally:
+        try:
+            win32gui.DeleteObject(bmp.GetHandle())
+        except Exception:
+            pass
+        try:
+            save_dc.DeleteDC()
+        except Exception:
+            pass
+        try:
+            mfc_dc.DeleteDC()
+        except Exception:
+            pass
+        try:
+            win32gui.ReleaseDC(hwnd, hwnd_dc)
+        except Exception:
+            pass
+
+
+def _is_blank(im):
+    """True for an all-black capture (PrintWindow failed on a hidden/minimized window)."""
+    try:
+        g = im.convert("L")
+        lo, hi = g.getextrema()
+        return hi < 10
+    except Exception:
+        return True
+
+
+def capture_window(win, max_side=1280, maximize=False, jpeg_quality=78):
+    """Capture the window (PrintWindow, then a foreground screen grab)."""
+    hwnd = win["hwnd"]
+    bring_to_front(hwnd, maximize=maximize)
+    rect = win32gui.GetWindowRect(hwnd)
+    l, t, r, b = [int(v) for v in rect]
+    w, h = max(1, r - l), max(1, b - t)
+    # window frame border is ~7px bigger than the visible rect; PrintWindow on
+    # the window rect works, so use the same rect for both paths.
+    im = _print_window_bitmap(hwnd, w, h)
+    backend = "printwindow"
+    if im is None or _is_blank(im):
+        try:
+            im = ImageGrab.grab(bbox=(l, t, r, b), all_screens=True)
+            backend = "grab"
+        except Exception:
+            im = None
+    if im is None:
+        raise RuntimeError("capture failed for hwnd %s" % hwnd)
+    if im.width < 2 or im.height < 2:
+        raise RuntimeError("captured empty frame")
+    sw, sh = im.size
+    scale = min(1.0, float(max_side) / max(sw, sh))
+    fw = max(64, int(round(sw * scale)))
+    fh = max(64, int(round(sh * scale)))
+    if (fw, fh) != (sw, sh):
+        im = im.resize((fw, fh), Image.BILINEAR)
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=jpeg_quality)
+    data_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    return {
+        "data_url": data_url,
+        "frame_w": fw, "frame_h": fh,
+        "win_w": sw, "win_h": sh,
+        "rect": [l, t, r, b],
+        "backend": backend,
+    }
+
+
+def save_frame_jpeg(cap, path):
+    b64 = cap["data_url"].split(",", 1)[1]
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(base64.b64decode(b64))
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Real input synthesis
+# ---------------------------------------------------------------------------
+VK = {
+    "enter": 0x0D, "return": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B,
+    "space": 0x20, "backspace": 0x08, "delete": 0x2E, "del": 0x2E,
+    "insert": 0x2D, "home": 0x24, "end": 0x23,
+    "pageup": 0x21, "pgup": 0x21, "pagedown": 0x22, "pgdn": 0x22,
+    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    "ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B,
+    "capslock": 0x14, "printscreen": 0x2C, "pause": 0x13,
+    "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74, "f6": 0x75,
+    "f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
+    "+": 0xBB, "-": 0xBD, "=": 0xBB, ",": 0xBC, ".": 0xBE, "/": 0xBF,
+    ";": 0xBA, "'": 0xDE, "[": 0xDB, "]": 0xDD, "\\": 0xDC, "`": 0xC0,
+}
+
+
+def _vk_of(name):
+    k = (name or "").strip().lower()
+    if not k:
+        return None
+    if k in VK:
+        return VK[k]
+    if len(k) == 1:
+        c = k.upper()
+        if "A" <= c <= "Z" or "0" <= c <= "9":
+            return ord(c)
+    return None
+
+
+def _tap_vk(vk, hold=0.03):
+    _send_inputs([_key_input(vk=vk)])
+    time.sleep(hold)
+    _send_inputs([_key_input(vk=vk, flags=KEYEVENTF_KEYUP)])
+    time.sleep(0.02)
+
+
+def send_key_combo(combo):
+    parts = [p.strip() for p in str(combo).replace(" ", "").split("+") if p.strip()]
+    if not parts:
+        raise ValueError("empty key")
+    vks = []
+    for p in parts:
+        vk = _vk_of(p)
+        if vk is None:
+            raise ValueError("unknown key %r" % p)
+        vks.append(vk)
+    mods, main = vks[:-1], vks[-1]
+    for m in mods:
+        _send_inputs([_key_input(vk=m)])
+        time.sleep(0.02)
+    try:
+        _tap_vk(main)
+    finally:
+        for m in reversed(mods):
+            _send_inputs([_key_input(vk=m, flags=KEYEVENTF_KEYUP)])
+            time.sleep(0.01)
+
+
+def send_text(text):
+    text = str(text)
+    for ch in text:
+        if ch == "\n":
+            _tap_vk(0x0D)
+            continue
+        if ch == "\r":
+            continue
+        if ch == "\t":
+            _tap_vk(0x09)
+            continue
+        code = ord(ch)
+        if code > 0xFFFF:
+            code -= 0x10000
+            units = [0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF)]
+        else:
+            units = [code]
+        for u in units:
+            _send_inputs([_key_input(scan=u, flags=KEYEVENTF_UNICODE)])
+            time.sleep(0.006)
+            _send_inputs([_key_input(scan=u, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+            time.sleep(0.006)
+
+
+def _click(px, py, right=False, count=1):
+    user32.SetCursorPos(int(px), int(py))
+    time.sleep(0.04)
+    down = MOUSEEVENTF_RIGHTDOWN if right else MOUSEEVENTF_LEFTDOWN
+    up = MOUSEEVENTF_RIGHTUP if right else MOUSEEVENTF_LEFTUP
+    for i in range(count):
+        _send_inputs([_mouse_input(down)])
+        time.sleep(0.02)
+        _send_inputs([_mouse_input(up)])
+        if i + 1 < count:
+            time.sleep(0.08)
+    time.sleep(0.03)
+
+
+def _cursor_pos():
+    p = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(p))
+    return int(p.x), int(p.y)
+
+
+def _drag(px1, py1, px2, py2):
+    user32.SetCursorPos(int(px1), int(py1))
+    time.sleep(0.05)
+    _send_inputs([_mouse_input(MOUSEEVENTF_LEFTDOWN)])
+    time.sleep(0.06)
+    steps = 12
+    for i in range(1, steps + 1):
+        x = int(px1 + (px2 - px1) * i / steps)
+        y = int(py1 + (py2 - py1) * i / steps)
+        user32.SetCursorPos(x, y)
+        time.sleep(0.015)
+    time.sleep(0.05)
+    _send_inputs([_mouse_input(MOUSEEVENTF_LEFTUP)])
+    time.sleep(0.05)
+
+
+# ---------------------------------------------------------------------------
+# Action parsing + execution
+# ---------------------------------------------------------------------------
+def parse_control_json(text):
+    t = (text or "").strip()
+    if t.startswith("```"):
+        i = t.find("\n")
+        if i >= 0:
+            t = t[i + 1:]
+        j = t.rfind("```")
+        if j >= 0:
+            t = t[:j]
+        t = t.strip()
+    start = t.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(t)):
+        c = t[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            continue
+        if c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    act = json.loads(t[start:i + 1])
+                except Exception:
+                    return None
+                if not isinstance(act, dict):
+                    return None
+                a = str(act.get("action") or "").strip()
+                if not a:
+                    return None
+                act["action"] = a
+                return act
+    return None
+
+
+def describe_action(act):
+    a = act.get("action", "")
+    if a in ("click", "double_click", "right_click"):
+        return "%s at (%s,%s)" % (a, act.get("x"), act.get("y"))
+    if a == "drag":
+        return "drag (%s,%s)->(%s,%s)" % (act.get("x"), act.get("y"), act.get("x2"), act.get("y2"))
+    if a == "type":
+        return "type %s" % act.get("text", "")
+    if a == "key":
+        return "key %s" % act.get("key", "")
+    if a == "scroll":
+        return "scroll at (%s,%s) dy=%s" % (act.get("x"), act.get("y"), act.get("dy"))
+    if a == "wait":
+        return "wait"
+    if a == "done":
+        return "done: %s" % act.get("summary", "")
+    return a
+
+
+def _as_int(v):
+    try:
+        return int(round(float(v)))
+    except Exception:
+        return None
+
+
+def execute_action(act, win, frame_w, frame_h, rect=None):
+    """Execute one control action against the target window. Returns a dict."""
+    a = str(act.get("action") or "").strip()
+    res = {"executed": False, "action": a, "describe": describe_action(act)}
+    if rect is None:
+        rect = list(win["rect"]) if win else list(win32gui.GetWindowRect(win32gui.GetForegroundWindow()))
+    l, t, r, b = rect
+    if win:
+        # re-read the live rect: the window may have moved since enumeration
+        try:
+            rl, rt, rr, rb = win32gui.GetWindowRect(win["hwnd"])
+            l, t, r, b = int(rl), int(rt), int(rr), int(rb)
+            rect = [l, t, r, b]
+        except Exception:
+            pass
+
+    def to_phys(x, y):
+        fx = _as_int(x)
+        fy = _as_int(y)
+        if fx is None or fy is None:
+            return None
+        if frame_w and frame_h:
+            fpsx = l + int(round(fx * (r - l) / float(frame_w)))
+            fpsy = t + int(round(fy * (b - t) / float(frame_h)))
+        else:
+            fpsx, fpsy = fx, fy
+        fpsx = max(l + 1, min(r - 2, fpsx))
+        fpsy = max(t + 1, min(b - 2, fpsy))
+        return fpsx, fpsy
+
+    try:
+        if a in ("click", "double_click", "right_click"):
+            p = to_phys(act.get("x"), act.get("y"))
+            if p is None:
+                res["error"] = "%s needs numeric x/y" % a
+                return res
+            if win:
+                bring_to_front(win["hwnd"])
+            _click(p[0], p[1], right=(a == "right_click"), count=(2 if a == "double_click" else 1))
+            res.update(executed=True, target={"x": p[0], "y": p[1]})
+            return res
+        if a == "drag":
+            p1 = to_phys(act.get("x"), act.get("y"))
+            p2 = to_phys(act.get("x2"), act.get("y2"))
+            if p1 is None or p2 is None:
+                res["error"] = "drag needs numeric x/y/x2/y2"
+                return res
+            if win:
+                bring_to_front(win["hwnd"])
+            _drag(p1[0], p1[1], p2[0], p2[1])
+            res.update(executed=True, target={"x": p1[0], "y": p1[1]},
+                       target2={"x": p2[0], "y": p2[1]})
+            return res
+        if a == "type":
+            text = act.get("text")
+            if not isinstance(text, str) or text == "":
+                res["error"] = "type needs non-empty text"
+                return res
+            if win:
+                bring_to_front(win["hwnd"])
+            send_text(text)
+            res.update(executed=True, text=text)
+            return res
+        if a == "key":
+            key = act.get("key")
+            if not isinstance(key, str) or not key.strip():
+                res["error"] = "key needs a key name"
+                return res
+            if win:
+                bring_to_front(win["hwnd"])
+            send_key_combo(key)
+            res.update(executed=True, key=key)
+            return res
+        if a == "scroll":
+            p = to_phys(act.get("x"), act.get("y")) if (act.get("x") is not None and act.get("y") is not None) else None
+            if p is None:
+                p = ((l + r) // 2, (t + b) // 2)
+            dy = _as_int(act.get("dy"))
+            if dy is None:
+                dy = 3
+            if win:
+                bring_to_front(win["hwnd"])
+            user32.SetCursorPos(int(p[0]), int(p[1]))
+            time.sleep(0.03)
+            # dy > 0 means scroll down
+            notches = max(1, min(30, abs(dy)))
+            for _ in range(notches):
+                _send_inputs([_mouse_input(MOUSEEVENTF_WHEEL, -120 if dy > 0 else 120)])
+                time.sleep(0.02)
+            res.update(executed=True, target={"x": p[0], "y": p[1]}, dy=dy)
+            return res
+        if a == "wait":
+            time.sleep(0.5)
+            res.update(executed=True, waited_ms=500)
+            return res
+        if a == "done":
+            res.update(executed=True, done=True, summary=act.get("summary", ""))
+            return res
+    except Exception as e:
+        res["error"] = "%s: %s" % (type(e).__name__, e)
+        return res
+    res["error"] = "unsupported action %r" % a
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Vision model client
+# ---------------------------------------------------------------------------
+SCREEN_SYSTEM = (
+    "你是一个电脑操作 Agent 的视觉前端。用户给出当前应用窗口的截图，以及一条操作指令（可能为空）。"
+    "请只输出一个极简的 JSON 控制字段，不要输出任何其他文字、markdown 或解释。必须严格符合下列格式之一：\n"
+    '{"action":"click","x":整数,"y":整数}  屏幕坐标(像素，左上角为0,0，相对于这张截图)点击\n'
+    '{"action":"double_click","x":整数,"y":整数}\n'
+    '{"action":"right_click","x":整数,"y":整数}\n'
+    '{"action":"drag","x":整数,"y":整数,"x2":整数,"y2":整数}\n'
+    '{"action":"type","text":"要输入的文本"}\n'
+    '{"action":"key","key":"Enter"}  按键，如 Enter/Tab/Esc/Ctrl+C/Alt+F4\n'
+    '{"action":"scroll","x":整数,"y":整数,"dy":整数}  dy>0向下滚\n'
+    '{"action":"wait"}  不确定时等待\n'
+    '{"action":"done","summary":"一句话说明已完成"}\n'
+    "坐标必须落在截图分辨率范围内（用户消息里会给出截图宽高）。只输出一个 JSON 对象。"
+)
+
+
+def default_cfg():
+    return {
+        "base_url": os.environ.get("OMNI_BASE_URL") or "http://127.0.0.1:19007/v1",
+        "api_key": os.environ.get("OMNI_API_KEY") or "demo",
+        "model": os.environ.get("OMNI_MODEL") or "qwen3.8-flash-next",
+        "max_tokens": int(os.environ.get("OMNI_MAX_TOKENS") or 160),
+        "timeout_sec": int(os.environ.get("OMNI_TIMEOUT_SEC") or 90),
+    }
+
+
+def request_action(cfg, frame, instruction, history):
+    fw, fh = frame["frame_w"], frame["frame_h"]
+    user_text = "截图尺寸 %dx%d（窗口: %s）。" % (fw, fh, frame.get("window_title") or "")
+    if history:
+        user_text += "已执行动作： " + " ; ".join(history[-6:]) + "。"
+    if instruction:
+        user_text += "操作指令：" + instruction + "。"
+    else:
+        user_text += "根据画面给出下一步最合理的控制字段。"
+    parts = [
+        {"type": "text", "text": user_text},
+        {"type": "image_url", "image_url": {"url": frame["data_url"]}},
+    ]
+    messages = [{"role": "system", "content": SCREEN_SYSTEM},
+                {"role": "user", "content": parts}]
+    body = {
+        "model": cfg["model"], "messages": messages,
+        "max_tokens": int(cfg.get("max_tokens") or 160), "temperature": 0,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    headers = {"Content-Type": "application/json"}
+    if cfg.get("api_key"):
+        headers["Authorization"] = "Bearer " + cfg["api_key"]
+    url = cfg["base_url"].rstrip("/") + "/chat/completions"
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
+    t0 = time.time()
+    with urllib.request.urlopen(req, timeout=float(cfg.get("timeout_sec") or 90)) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+    answer = ""
+    try:
+        answer = (raw["choices"][0]["message"]["content"] or "").strip()
+    except Exception:
+        pass
+    return answer, int((time.time() - t0) * 1000), raw.get("usage")
+
+
+# ---------------------------------------------------------------------------
+# High-level single step + autonomous loop (shared by HTTP service and plugin)
+# ---------------------------------------------------------------------------
+class Engine:
+    def __init__(self, cfg=None):
+        self.cfg = dict(cfg or default_cfg())
+        self.lock = threading.RLock()
+        self.target = None          # window dict
+        self.steps = []
+        self.running = False
+        self.goal = ""
+        self.error = ""
+        self.stop_evt = threading.Event()
+        self.last_frame = None
+        self._run_thread = None
+
+    # -- window targeting ---------------------------------------------------
+    def select(self, selector=None, hwnd=None, maximize=False):
+        win = find_window(selector=selector, hwnd=hwnd)
+        if not win:
+            return None
+        if maximize:
+            bring_to_front(win["hwnd"], maximize=True)
+            win = find_window(hwnd=win["hwnd"]) or win
+        else:
+            bring_to_front(win["hwnd"])
+            win = find_window(hwnd=win["hwnd"]) or win
+        with self.lock:
+            self.target = win
+        return win
+
+    def resolve_target(self, selector=None, hwnd=None):
+        if selector or hwnd:
+            win = self.select(selector=selector, hwnd=hwnd)
+            if not win:
+                raise RuntimeError("找不到目标窗口: %r" % (selector or hwnd))
+            return win
+        with self.lock:
+            tgt = self.target
+        if tgt:
+            win = find_window(hwnd=tgt["hwnd"])
+            if win:
+                with self.lock:
+                    self.target = win
+                return win
+        win = self.select()
+        if not win:
+            raise RuntimeError("没有可用窗口")
+        return win
+
+    # -- capture ------------------------------------------------------------
+    def shot(self, selector=None, hwnd=None, maximize=False, max_side=1280):
+        win = self.resolve_target(selector=selector, hwnd=hwnd)
+        t0 = time.time()
+        cap = capture_window(win, max_side=max_side or 1280, maximize=maximize)
+        with self.lock:
+            self.last_frame = cap
+            self.current_window = win
+        cap["window"] = _public_win(win)
+        cap["window_title"] = win["title"]
+        cap["capture_ms"] = int((time.time() - t0) * 1000)
+        return cap
+
+    # -- one model step -----------------------------------------------------
+    def _recent_history(self):
+        out = []
+        for s in self.steps[-6:]:
+            if isinstance(s, dict) and s.get("action"):
+                out.append(describe_action(s["action"]))
+        return out
+
+    def step(self, instruction="", execute=True, selector=None, hwnd=None,
+             maximize=False, max_side=1280, history=None):
+        t0 = time.time()
+        win = self.resolve_target(selector=selector, hwnd=hwnd)
+        with self.lock:
+            hist = list(history) if history is not None else self._recent_history()
+        cap = self.shot(selector=None, hwnd=win["hwnd"], maximize=maximize, max_side=max_side)
+        answer, model_ms, usage = request_action(self.cfg, cap, instruction, hist)
+        act = parse_control_json(answer)
+        step = {
+            "answer": answer, "action": act, "model_ms": model_ms,
+            "capture_ms": cap["capture_ms"],
+            "window": cap["window"],
+            "usage": usage,
+            "executed": False,
+        }
+        if act is None:
+            step["error"] = "模型输出未能解析为控制字段"
+        else:
+            if execute:
+                ex = execute_action(act, win, cap["frame_w"], cap["frame_h"], rect=cap["rect"])
+                step["exec"] = ex
+                step["executed"] = bool(ex.get("executed"))
+                if ex.get("error"):
+                    step["error"] = ex["error"]
+            else:
+                step["exec"] = {"executed": False, "describe": describe_action(act),
+                                "note": "execute=false (dry run)"}
+        step["latency_ms"] = int((time.time() - t0) * 1000)
+        step["image"] = cap["data_url"]
+        step["frame_w"] = cap["frame_w"]
+        step["frame_h"] = cap["frame_h"]
+        return step
+
+    # -- autonomous loop ----------------------------------------------------
+    def start_run(self, goal, max_steps=8, execute=True, selector=None, hwnd=None,
+                  maximize=False, max_side=1280, settle_ms=350):
+        with self.lock:
+            if self.running:
+                raise RuntimeError("已有任务在运行")
+            self.running = True
+            self.goal = goal or ""
+            self.steps = []
+            self.error = ""
+            self.stop_evt.clear()
+        self._run_thread = threading.Thread(
+            target=self._run_loop,
+            kwargs=dict(goal=goal, max_steps=max(1, min(40, int(max_steps))),
+                        execute=execute, selector=selector, hwnd=hwnd,
+                        maximize=maximize, max_side=max_side, settle_ms=settle_ms),
+            daemon=True)
+        self._run_thread.start()
+
+    def _run_loop(self, goal, max_steps, execute, selector, hwnd, maximize, max_side, settle_ms):
+        done = False
+        final = ""
+        try:
+            win = self.resolve_target(selector=selector, hwnd=hwnd)
+            last_acts = []
+            for i in range(max_steps):
+                if self.stop_evt.is_set():
+                    break
+                hist = self._recent_history()
+                st = self.step(instruction=goal,
+                               execute=execute, hwnd=win["hwnd"],
+                               maximize=(maximize and i == 0), max_side=max_side, history=hist)
+                st["index"] = i + 1
+                with self.lock:
+                    self.steps.append({k: v for k, v in st.items() if k != "image"})
+                    self.last_frame = {
+                        "data_url": st["image"], "frame_w": st["frame_w"],
+                        "frame_h": st["frame_h"],
+                    }
+                act = st.get("action") or {}
+                a = act.get("action")
+                if a == "done":
+                    done = True
+                    final = act.get("summary") or "已完成"
+                    break
+                if a in ("wait", "done"):
+                    pass
+                else:
+                    last_acts.append(json.dumps({k: act.get(k) for k in ("action", "x", "y", "text", "key", "dy", "summary") if act.get(k) is not None}, ensure_ascii=False))
+                    # stuck: same single action three times in a row
+                    if len(last_acts) >= 3 and last_acts[-1] == last_acts[-2] == last_acts[-3]:
+                        final = "连续 3 次相同动作，已停止"
+                        break
+                if self.stop_evt.is_set():
+                    break
+                time.sleep(max(0, settle_ms) / 1000.0)
+            if not done and not final:
+                if self.stop_evt.is_set():
+                    final = "已手动停止"
+                else:
+                    final = "达到最大步数 %d" % max_steps
+            with self.lock:
+                self.result = {"done": done, "final": final}
+        except Exception as e:
+            with self.lock:
+                self.error = "%s: %s" % (type(e).__name__, e)
+        finally:
+            with self.lock:
+                self.running = False
+
+    def stop(self):
+        self.stop_evt.set()
+
+    def state(self, with_image=False):
+        with self.lock:
+            out = {
+                "running": self.running,
+                "goal": self.goal,
+                "error": self.error,
+                "steps": list(self.steps),
+                "target": _public_win(self.target) if self.target else None,
+                "result": getattr(self, "result", None),
+                "cfg": {"base_url": self.cfg.get("base_url"), "model": self.cfg.get("model"),
+                        "max_tokens": self.cfg.get("max_tokens")},
+            }
+            lf = self.last_frame
+        if lf is not None:
+            out["frame_w"] = lf.get("frame_w")
+            out["frame_h"] = lf.get("frame_h")
+            if with_image:
+                out["image"] = lf.get("data_url")
+        return out
+
+
+def _public_win(w):
+    if not w:
+        return None
+    return {k: w.get(k) for k in ("hwnd", "title", "class", "proc", "pid", "rect", "w", "h", "minimized")}
+
+
+# ---------------------------------------------------------------------------
+# HTTP service
+# ---------------------------------------------------------------------------
+def make_handler(engine):
+    class H(BaseHTTPRequestHandler):
+        server_version = "MiniCodeCU/1.0"
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send(self, code, obj):
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0:
+                return {}
+            try:
+                return json.loads(self.rfile.read(n).decode("utf-8"))
+            except Exception:
+                return {}
+
+        def do_GET(self):
+            path = self.path.split("?", 1)[0]
+            try:
+                if path == "/health":
+                    self._send(200, {"ok": True, "service": "computer-use",
+                                     "pid": os.getpid(),
+                                     "target": _public_win(engine.target)})
+                    return
+                if path == "/windows":
+                    wins = list_windows()
+                    self._send(200, {"ok": True, "windows": wins})
+                    return
+                if path == "/state":
+                    q = self.path.split("?", 1)[1] if "?" in self.path else ""
+                    self._send(200, engine.state(with_image=("image=1" in q)))
+                    return
+                if path == "/shot":
+                    cap = engine.shot()
+                    self._send(200, {"ok": True, **cap})
+                    return
+                self._send(404, {"ok": False, "error": "not found"})
+            except Exception as e:
+                self._send(200, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
+
+        def do_POST(self):
+            path = self.path.split("?", 1)[0]
+            body = self._body()
+            try:
+                if path == "/select":
+                    win = engine.select(selector=body.get("selector"), hwnd=body.get("hwnd"),
+                                        maximize=bool(body.get("maximize")))
+                    if not win:
+                        self._send(200, {"ok": False, "error": "找不到目标窗口"})
+                        return
+                    self._send(200, {"ok": True, "window": _public_win(win)})
+                    return
+                if path == "/config":
+                    with engine.lock:
+                        for k in ("base_url", "api_key", "model"):
+                            if isinstance(body.get(k), str) and body.get(k).strip():
+                                engine.cfg[k] = body[k].strip()
+                        for k in ("max_tokens", "timeout_sec"):
+                            if isinstance(body.get(k), (int, float)) and body[k] > 0:
+                                engine.cfg[k] = int(body[k])
+                        cfg = dict(engine.cfg)
+                    self._send(200, {"ok": True, "cfg": {k: cfg.get(k) for k in ("base_url", "model", "max_tokens", "timeout_sec")},
+                                     "has_key": bool(cfg.get("api_key"))})
+                    return
+                if path == "/shot":
+                    cap = engine.shot(selector=body.get("selector"), hwnd=body.get("hwnd"),
+                                      maximize=bool(body.get("maximize")))
+                    self._send(200, {"ok": True, **cap})
+                    return
+                if path == "/step":
+                    st = engine.step(instruction=(body.get("prompt") or "").strip(),
+                                     execute=bool(body.get("execute", True)),
+                                     selector=body.get("selector"), hwnd=body.get("hwnd"),
+                                     maximize=bool(body.get("maximize")))
+                    self._send(200, {"ok": True, **st})
+                    return
+                if path == "/run":
+                    try:
+                        engine.start_run(goal=(body.get("goal") or "").strip(),
+                                         max_steps=body.get("max_steps") or 8,
+                                         execute=bool(body.get("execute", True)),
+                                         selector=body.get("selector"), hwnd=body.get("hwnd"),
+                                         maximize=bool(body.get("maximize")))
+                    except RuntimeError as e:
+                        self._send(409, {"ok": False, "error": str(e)})
+                        return
+                    self._send(200, {"ok": True, "started": True})
+                    return
+                if path == "/stop":
+                    engine.stop()
+                    self._send(200, {"ok": True, "stopping": True})
+                    return
+                self._send(404, {"ok": False, "error": "not found"})
+            except Exception as e:
+                self._send(200, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
+
+    return H
+
+
+def serve(port=9022, host="127.0.0.1"):
+    eng = Engine()
+    srv = ThreadingHTTPServer((host, int(port)), make_handler(eng))
+    print("computer-use engine listening on http://%s:%d" % (host, int(port)), flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] == "serve":
+        port = 9022
+        if "--port" in argv:
+            try:
+                port = int(argv[argv.index("--port") + 1])
+            except Exception:
+                pass
+        serve(port=port)
+        return 0
+    print("usage: engine.py serve [--port 9022]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

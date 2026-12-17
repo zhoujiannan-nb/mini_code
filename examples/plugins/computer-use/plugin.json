@@ -1,0 +1,215 @@
+{
+  "id": "computer-use",
+  "name": "Computer Use（接管应用窗口：看屏幕 + 真实点击/输入）",
+  "nameEn": "Computer Use",
+  "version": "1.0.0",
+  "author": "mini_code",
+  "kind": "tool",
+  "description": "让模型接管本机任意一个可见应用窗口（浏览器 / 编辑器 / 聊天软件……）：截取该窗口画面送给视觉模型（默认走 gpu8 上的 Qwen3.8-Flash-Next，即 19007 隧道到 9007 的 /v1），模型只输出一个极简 JSON 控制字段（click / double_click / right_click / drag / type / key / scroll / wait / done），由 SendInput 真实执行点击与键盘输入。cu_run 是一步到位的自动循环（看画面→决策→执行→再看画面），cu_screen + read_image + cu_act 是手动分步模式。工具插件，零重启热加载。",
+  "requires": "Windows 桌面 + Python 3.10+（pywin32 / Pillow / psutil）；视觉模型端点由 cu.json 或环境变量 OMNI_BASE_URL 指定；测试时把目标窗口放到副屏，避免干扰主屏操作。",
+  "tags": [
+    "computer-use",
+    "gui",
+    "vision",
+    "screen",
+    "automation"
+  ],
+  "tools": [
+    {
+      "name": "cu_windows",
+      "description": "List visible top-level windows on this Windows desktop: hwnd, process name, window title and screen rect. Use it first to pick the window to take over (the `window` parameter of the other cu_* tools accepts a title substring, or `proc` for the process name, or `hwnd` for exact matching).",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "command": "python",
+      "args": [
+        "adapter.py",
+        "windows"
+      ],
+      "timeout_seconds": 30
+    },
+    {
+      "name": "cu_screen",
+      "description": "Capture ONE application window (by title substring / proc / hwnd; defaults to the previously selected window) as a JPEG saved under the plugin's shots/ folder, and return its path plus frame/window geometry. Follow with read_image on that path to actually look at the screenshot, then cu_act to execute one action in frame pixel coordinates.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "window": {
+            "type": "string",
+            "description": "Window title substring (case-insensitive), e.g. 'Chrome' or '记事本'."
+          },
+          "proc": {
+            "type": "string",
+            "description": "Process name substring, e.g. 'chrome.exe' or 'notepad'."
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "Exact window handle from cu_windows (wins over window/proc)."
+          },
+          "maximize": {
+            "type": "boolean",
+            "description": "Maximize the window before capturing (default false)."
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 384,
+            "maximum": 2048,
+            "description": "Longest side of the returned JPEG frame in pixels (default 1280)."
+          }
+        },
+        "required": []
+      },
+      "command": "python",
+      "args": [
+        "adapter.py",
+        "screen"
+      ],
+      "timeout_seconds": 40
+    },
+    {
+      "name": "cu_act",
+      "description": "Execute ONE real mouse/keyboard action on an application window (brings it to the foreground first). Coordinates are pixels inside the window's screenshot frame (same frame as cu_screen returned). Actions: click / double_click / right_click (x,y), drag (x,y,x2,y2), type (text), key (key like Enter / Tab / Esc / Ctrl+C / Alt+F4), scroll (x,y,dy where dy>0 scrolls down), wait, done (summary). Returns JSON {executed, describe, target...}. This moves the real mouse and sends real keyboard input via SendInput.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "click",
+              "double_click",
+              "right_click",
+              "drag",
+              "type",
+              "key",
+              "scroll",
+              "wait",
+              "done"
+            ],
+            "description": "Control action to perform."
+          },
+          "x": {
+            "type": "integer",
+            "description": "X coordinate in the captured frame pixels."
+          },
+          "y": {
+            "type": "integer",
+            "description": "Y coordinate in the captured frame pixels."
+          },
+          "x2": {
+            "type": "integer",
+            "description": "Drag end X (drag only)."
+          },
+          "y2": {
+            "type": "integer",
+            "description": "Drag end Y (drag only)."
+          },
+          "text": {
+            "type": "string",
+            "description": "Text to type (type only), supports Chinese/Unicode."
+          },
+          "key": {
+            "type": "string",
+            "description": "Key or combo, e.g. Enter, Tab, Esc, Ctrl+A, Alt+F4."
+          },
+          "dy": {
+            "type": "integer",
+            "description": "Scroll notches, positive scrolls down (scroll only)."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Short completion summary (done only)."
+          },
+          "window": {
+            "type": "string",
+            "description": "Window title substring (defaults to last captured/targeted window)."
+          },
+          "proc": {
+            "type": "string",
+            "description": "Process name substring."
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "Exact window handle."
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 384,
+            "maximum": 2048,
+            "description": "Frame size used for coordinate mapping (must match the screenshot you looked at; default 1280)."
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "command": "python",
+      "args": [
+        "adapter.py",
+        "act"
+      ],
+      "timeout_seconds": 40
+    },
+    {
+      "name": "cu_run",
+      "description": "Autonomous computer-use loop on ONE application window: repeat (capture window -> vision model picks ONE tiny JSON control action -> execute it for real via SendInput) until the model returns done or max_steps is reached. The vision model is the gpu8 Qwen3.8-Flash-Next (configurable in cu.json). Returns a JSON report with every step's action, execution result and saved screenshots. Prefer this over many manual cu_screen + cu_act calls for multi-step goals like '在搜索框输入上海天气并回车'.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "type": "string",
+            "description": "What to accomplish on the target window, in natural language."
+          },
+          "window": {
+            "type": "string",
+            "description": "Window title substring, e.g. 'Chrome'."
+          },
+          "proc": {
+            "type": "string",
+            "description": "Process name substring."
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "Exact window handle from cu_windows."
+          },
+          "max_steps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30,
+            "description": "Maximum look-act iterations (default 6)."
+          },
+          "execute": {
+            "type": "boolean",
+            "description": "Actually perform input (default true). false = dry run (model decides, nothing is touched)."
+          },
+          "maximize": {
+            "type": "boolean",
+            "description": "Maximize the window before starting (default false)."
+          },
+          "settle_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000,
+            "description": "Pause between actions for the UI to settle (default 350 ms)."
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 384,
+            "maximum": 2048,
+            "description": "Longest side of each captured frame (default 1280)."
+          }
+        },
+        "required": [
+          "goal"
+        ]
+      },
+      "command": "python",
+      "args": [
+        "adapter.py",
+        "run"
+      ],
+      "timeout_seconds": 300
+    }
+  ]
+}

@@ -10,216 +10,245 @@ import (
 	"testing"
 )
 
-func TestParseControlJSON(t *testing.T) {
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{"plain click", `{"action":"click","x":100,"y":200}`, "click"},
-		{"fenced", "```json\n{\"action\":\"type\",\"text\":\"hello\"}\n```", "type"},
-		{"prose around", `好的，下一步：{"action":"scroll","x":10,"y":20,"dy":-3} 结束`, "scroll"},
-		{"done", `{"action":"done","summary":"ok"}`, "done"},
-		{"no json", "我不知道该做什么", ""},
-		{"not an action", `{"foo":1}`, ""},
-		{"broken", `{"action":"click",`, ""},
-	}
-	for _, c := range cases {
-		act := parseControlJSON(c.in)
-		got := ""
-		if act != nil {
-			got = act.Action
+// fakeEngine starts an httptest server that mimics the computer-use engine's
+// JSON endpoints and records the last request it received.
+func fakeEngine(t *testing.T) (*httptest.Server, *map[string]interface{}, *string) {
+	t.Helper()
+	last := map[string]interface{}{}
+	lastPath := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastPath = r.Method + " " + r.URL.Path
+		body, _ := io.ReadAll(r.Body)
+		if len(body) > 0 {
+			_ = json.Unmarshal(body, &last)
 		}
-		if got != c.want {
-			t.Errorf("%s: parseControlJSON(%q).action = %q, want %q", c.name, c.in, got, c.want)
-		}
-	}
-	if act := parseControlJSON(`{"action":"click","x":12,"y":34}`); act == nil || act.X == nil || *act.X != 12 || *act.Y != 34 {
-		t.Errorf("coordinates not parsed: %+v", act)
-	}
-}
-
-func TestOmniFrameForwardsImageAndParsesAction(t *testing.T) {
-	var gotBody map[string]interface{}
-	var gotAuth string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		b, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(b, &gotBody)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"action\":\"click\",\"x\":50,\"y\":60}"}}],"usage":{"prompt_tokens":10}}`)
+		switch r.URL.Path {
+		case "/health":
+			fmt.Fprint(w, `{"ok":true,"service":"computer-use","pid":1234,"target":null}`)
+		case "/windows":
+			fmt.Fprint(w, `{"ok":true,"windows":[{"hwnd":111,"title":"CU Test App","proc":"python.exe","rect":[10,20,610,420],"w":600,"h":400},{"hwnd":222,"title":"浏览器","proc":"chrome.exe","rect":[0,0,1280,800],"w":1280,"h":800}]}`)
+		case "/select":
+			fmt.Fprint(w, `{"ok":true,"window":{"hwnd":111,"title":"CU Test App","proc":"python.exe","rect":[10,20,610,420],"w":600,"h":400}}`)
+		case "/shot":
+			fmt.Fprint(w, `{"ok":true,"data_url":"data:image/jpeg;base64,AAAA","frame_w":600,"frame_h":400,"win_w":600,"win_h":400,"rect":[10,20,610,420],"backend":"printwindow","capture_ms":42,"window":{"hwnd":111,"title":"CU Test App"}}`)
+		case "/step":
+			fmt.Fprint(w, `{"ok":true,"answer":"{\"action\":\"click\",\"x\":50,\"y\":60}","action":{"action":"click","x":50,"y":60},"executed":true,"exec":{"executed":true,"describe":"click at (50,60)","target":{"x":50,"y":60}},"model_ms":500,"capture_ms":40,"latency_ms":560,"image":"data:image/jpeg;base64,AAAA","frame_w":600,"frame_h":400,"window":{"hwnd":111,"title":"CU Test App"}}`)
+		case "/run":
+			fmt.Fprint(w, `{"ok":true,"started":true}`)
+		case "/stop":
+			fmt.Fprint(w, `{"ok":true,"stopping":true}`)
+		case "/state":
+			fmt.Fprint(w, `{"ok":true,"running":false,"steps":[{"action":{"action":"done","summary":"ok"},"executed":true,"exec":{"executed":true,"describe":"done: ok"}}],"result":{"done":true,"final":"ok"},"target":{"hwnd":111,"title":"CU Test App"}}`)
+		case "/config":
+			fmt.Fprint(w, `{"ok":true}`)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
-	defer upstream.Close()
-
-	omniSetConfig(map[string]interface{}{"base_url": upstream.URL + "/v1", "api_key": "k-test", "model": "vis-model"})
-	t.Cleanup(func() {
-		d := omniDefaults()
-		omniSetConfig(map[string]interface{}{"base_url": d.BaseURL, "api_key": d.APIKey, "model": d.Model})
-	})
-
-	be := newTestBackend(t)
-	api := httptest.NewServer(NewServer(be))
-	defer api.Close()
-
-	dataURL := "data:image/jpeg;base64," + strings.Repeat("A", 100)
-	reqBody, _ := json.Marshal(map[string]interface{}{
-		"mode": "screen", "image": dataURL, "prompt": "点击登录按钮", "width": 1024, "height": 600,
-	})
-	resp, err := http.Post(api.URL+"/api/omni/frame", "application/json", strings.NewReader(string(reqBody)))
-	if err != nil {
-		t.Fatalf("POST /api/omni/frame: %v", err)
-	}
-	defer resp.Body.Close()
-	var out omniFrameResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if !out.OK {
-		t.Fatalf("expected ok, got error %q", out.Error)
-	}
-	if out.Action == nil || out.Action.Action != "click" || out.Action.X == nil || *out.Action.X != 50 {
-		t.Fatalf("action not parsed: %+v", out.Action)
-	}
-	if gotAuth != "Bearer k-test" {
-		t.Errorf("upstream auth = %q, want Bearer k-test", gotAuth)
-	}
-	if gotBody["model"] != "vis-model" {
-		t.Errorf("upstream model = %v, want vis-model", gotBody["model"])
-	}
-	msgs, _ := gotBody["messages"].([]interface{})
-	if len(msgs) != 2 {
-		t.Fatalf("expected system+user messages, got %d", len(msgs))
-	}
-	last := msgs[1].(map[string]interface{})
-	parts, _ := last["content"].([]interface{})
-	if len(parts) != 2 {
-		t.Fatalf("expected text+image_url parts, got %d", len(parts))
-	}
-	p1 := parts[1].(map[string]interface{})
-	if p1["type"] != "image_url" {
-		t.Errorf("part[1].type = %v, want image_url", p1["type"])
-	}
-	img := p1["image_url"].(map[string]interface{})
-	if img["url"] != dataURL {
-		t.Errorf("image_url.url not forwarded verbatim")
-	}
+	t.Cleanup(srv.Close)
+	return srv, &last, &lastPath
 }
 
-func TestOmniFrameCameraModeNoAction(t *testing.T) {
+func withEngine(t *testing.T, url string) {
+	t.Helper()
+	omniSetConfig(map[string]interface{}{"engine_url": url})
+	t.Cleanup(func() {
+		d := omniDefaults()
+		omniSetConfig(map[string]interface{}{"engine_url": d.EngineURL, "base_url": d.BaseURL, "model": d.Model, "api_key": d.APIKey})
+	})
+}
+
+func TestOmniStatusReportsEngineAndModel(t *testing.T) {
+	eng, _, _ := fakeEngine(t)
+	withEngine(t, eng.URL)
+
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"choices":[{"message":{"content":"桌上有一杯咖啡和一台笔记本电脑。"}}]}`)
+		fmt.Fprint(w, `{"data":[{"id":"qwen3.8-flash-next"}]}`)
 	}))
 	defer upstream.Close()
-	omniSetConfig(map[string]interface{}{"base_url": upstream.URL + "/v1", "model": "vis-model"})
-	t.Cleanup(func() {
-		d := omniDefaults()
-		omniSetConfig(map[string]interface{}{"base_url": d.BaseURL, "model": d.Model})
-	})
+	omniSetConfig(map[string]interface{}{"base_url": upstream.URL + "/v1"})
 
 	be := newTestBackend(t)
 	api := httptest.NewServer(NewServer(be))
 	defer api.Close()
 
-	dataURL := "data:image/jpeg;base64," + strings.Repeat("B", 100)
-	reqBody, _ := json.Marshal(map[string]interface{}{"mode": "camera", "image": dataURL, "width": 512, "height": 384})
-	resp, err := http.Post(api.URL+"/api/omni/frame", "application/json", strings.NewReader(string(reqBody)))
+	resp, err := http.Get(api.URL + "/api/omni/status")
 	if err != nil {
-		t.Fatalf("POST: %v", err)
+		t.Fatalf("GET status: %v", err)
 	}
 	defer resp.Body.Close()
-	var out omniFrameResponse
+	var out map[string]interface{}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
-	if !out.OK || out.Answer == "" {
-		t.Fatalf("unexpected response: %+v", out)
+	if out["engine"] != true {
+		t.Errorf("engine should be reachable, got %+v", out)
 	}
-	if out.Action != nil {
-		t.Errorf("camera mode must not produce an action, got %+v", out.Action)
+	if out["reachable"] != true {
+		t.Errorf("vision model should be reachable, got %+v", out)
+	}
+	if out["engine_pid"] != float64(1234) {
+		t.Errorf("engine_pid = %v", out["engine_pid"])
 	}
 }
 
-func TestOmniFrameValidation(t *testing.T) {
+func TestOmniStatusDeadEngine(t *testing.T) {
+	withEngine(t, "http://127.0.0.1:1")
+	omniSetConfig(map[string]interface{}{"base_url": "http://127.0.0.1:1/v1"})
 	be := newTestBackend(t)
 	api := httptest.NewServer(NewServer(be))
 	defer api.Close()
 
-	for _, body := range []string{
-		`{"mode":"camera","image":"not-a-data-url"}`,
-		`{"mode":"bogus","image":"data:image/jpeg;base64,` + strings.Repeat("A", 100) + `"}`,
-		`not json`,
-	} {
-		resp, err := http.Post(api.URL+"/api/omni/frame", "application/json", strings.NewReader(body))
-		if err != nil {
-			t.Fatalf("POST: %v", err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("body %q: status = %d, want 400", body, resp.StatusCode)
-		}
+	resp, err := http.Get(api.URL + "/api/omni/status")
+	if err != nil {
+		t.Fatalf("GET status: %v", err)
+	}
+	defer resp.Body.Close()
+	var out map[string]interface{}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if out["engine"] != false || out["engine_error"] == nil {
+		t.Errorf("dead engine should be reported, got %+v", out)
+	}
+	if out["reachable"] != false {
+		t.Errorf("dead model should be unreachable, got %+v", out)
 	}
 }
 
-func TestOmniControlExecuteDemoPad(t *testing.T) {
+func TestOmniWindowsProxy(t *testing.T) {
+	eng, _, _ := fakeEngine(t)
+	withEngine(t, eng.URL)
 	be := newTestBackend(t)
 	api := httptest.NewServer(NewServer(be))
 	defer api.Close()
 
-	post := func(body string) map[string]interface{} {
-		resp, err := http.Post(api.URL+"/api/omni/control/execute", "application/json", strings.NewReader(body))
+	resp, err := http.Get(api.URL + "/api/omni/windows")
+	if err != nil {
+		t.Fatalf("GET windows: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "CU Test App") || !strings.Contains(string(body), "浏览器") {
+		t.Errorf("windows proxy wrong: status %d body %s", resp.StatusCode, body)
+	}
+}
+
+func TestOmniSelectShotStepRunStop(t *testing.T) {
+	eng, last, lastPath := fakeEngine(t)
+	withEngine(t, eng.URL)
+	be := newTestBackend(t)
+	api := httptest.NewServer(NewServer(be))
+	defer api.Close()
+
+	post := func(path, body string) (int, map[string]interface{}) {
+		resp, err := http.Post(api.URL+path, "application/json", strings.NewReader(body))
 		if err != nil {
-			t.Fatalf("POST execute %s: %v", body, err)
+			t.Fatalf("POST %s: %v", path, err)
 		}
 		defer resp.Body.Close()
 		var out map[string]interface{}
 		_ = json.NewDecoder(resp.Body).Decode(&out)
-		return out
+		return resp.StatusCode, out
 	}
 
-	// click is executed against the in-page demo pad and becomes the typing target
-	out := post(`{"action":"click","x":10,"y":20}`)
-	if out["executed"] != true || out["scope"] != "omni_demo_pad" {
-		t.Errorf("click should execute in the demo pad, got %+v", out)
+	// select forwards the hwnd/maximize payload verbatim
+	code, out := post("/api/omni/select", `{"hwnd":111,"maximize":true}`)
+	if code != 200 || out["ok"] != true {
+		t.Fatalf("select: code=%d out=%+v", code, out)
 	}
-	if out["describe"] != "click at (10,20)" {
-		t.Errorf("describe = %v", out["describe"])
-	}
-	tgt, _ := out["target"].(map[string]interface{})
-	if tgt == nil || tgt["x"] != float64(10) || tgt["y"] != float64(20) {
-		t.Errorf("target = %+v", out["target"])
+	if *lastPath != "POST /select" || (*last)["hwnd"] != float64(111) || (*last)["maximize"] != true {
+		t.Errorf("select payload not forwarded: %s %+v", *lastPath, *last)
 	}
 
-	// a following type reports the last click as its target
-	ty := post(`{"action":"type","text":"hello omni"}`)
-	if ty["executed"] != true || ty["text"] != "hello omni" {
-		t.Errorf("type should execute in demo pad, got %+v", ty)
+	// shot
+	code, out = post("/api/omni/shot", `{"max_side":1024}`)
+	if code != 200 || out["frame_w"] != float64(600) {
+		t.Fatalf("shot: code=%d out=%+v", code, out)
 	}
-	if tt, _ := ty["target"].(map[string]interface{}); tt == nil || tt["x"] != float64(10) {
-		t.Errorf("type target did not follow click: %+v", ty["target"])
+	if (*last)["max_side"] != float64(1024) {
+		t.Errorf("shot payload not forwarded: %+v", *last)
 	}
 
-	// click without coordinates is rejected
-	bad := post(`{"action":"click"}`)
-	if bad["executed"] != false || bad["error"] == nil {
-		t.Errorf("click without x/y must be rejected, got %+v", bad)
+	// step returns the parsed action and execution result
+	code, out = post("/api/omni/step", `{"prompt":"点击按钮","execute":true}`)
+	if code != 200 || out["executed"] != true {
+		t.Fatalf("step: code=%d out=%+v", code, out)
 	}
-	// empty text is rejected
-	if r := post(`{"action":"type","text":"  "}`); r["executed"] != false {
-		t.Errorf("empty type must be rejected, got %+v", r)
+	if (*last)["prompt"] != "点击按钮" || (*last)["execute"] != true {
+		t.Errorf("step payload not forwarded: %+v", *last)
 	}
-	// key is recorded
-	if k := post(`{"action":"key","key":"Enter"}`); k["executed"] != true || k["key"] != "Enter" {
-		t.Errorf("key should be accepted, got %+v", k)
+	act, _ := out["action"].(map[string]interface{})
+	if act == nil || act["action"] != "click" || act["x"] != float64(50) {
+		t.Errorf("step action = %+v", out["action"])
 	}
-	// scroll/wait/done are acknowledged but not executed
-	if s := post(`{"action":"scroll","x":1,"y":2,"dy":-3}`); s["executed"] != false || s["ack"] != true {
-		t.Errorf("scroll should only be acknowledged, got %+v", s)
+
+	// run
+	code, out = post("/api/omni/run", `{"goal":"做点什么","max_steps":5,"execute":true}`)
+	if code != 200 || out["started"] != true {
+		t.Fatalf("run: code=%d out=%+v", code, out)
 	}
-	// unknown actions are rejected and can never touch the OS
-	if u := post(`{"action":"format_disk"}`); u["executed"] != false || u["error"] == nil {
-		t.Errorf("unsupported action must be rejected, got %+v", u)
+	if (*last)["goal"] != "做点什么" || (*last)["max_steps"] != float64(5) {
+		t.Errorf("run payload not forwarded: %+v", *last)
+	}
+
+	// state (GET)
+	resp, err := http.Get(api.URL + "/api/omni/state")
+	if err != nil {
+		t.Fatalf("GET state: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Errorf("state status = %d", resp.StatusCode)
+	}
+
+	// stop
+	code, out = post("/api/omni/stop", `{}`)
+	if code != 200 || out["stopping"] != true {
+		t.Errorf("stop: code=%d out=%+v", code, out)
 	}
 }
 
-func TestOmniPageAndStatus(t *testing.T) {
+func TestOmniProxyEngineDown(t *testing.T) {
+	withEngine(t, "http://127.0.0.1:1")
+	be := newTestBackend(t)
+	api := httptest.NewServer(NewServer(be))
+	defer api.Close()
+
+	resp, err := http.Post(api.URL+"/api/omni/step", "application/json", strings.NewReader(`{"prompt":"x"}`))
+	if err != nil {
+		t.Fatalf("POST step: %v", err)
+	}
+	defer resp.Body.Close()
+	var out map[string]interface{}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != http.StatusBadGateway || out["ok"] != false || out["error"] == nil {
+		t.Errorf("engine-down proxy: status=%d out=%+v", resp.StatusCode, out)
+	}
+}
+
+func TestOmniConfigPushesToEngine(t *testing.T) {
+	eng, last, lastPath := fakeEngine(t)
+	withEngine(t, eng.URL)
+	be := newTestBackend(t)
+	api := httptest.NewServer(NewServer(be))
+	defer api.Close()
+
+	req, _ := http.NewRequest(http.MethodPut, api.URL+"/api/omni/config",
+		strings.NewReader(`{"model":"vis-model","max_tokens":200}`))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PUT config: %v", err)
+	}
+	defer resp.Body.Close()
+	var out map[string]interface{}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if out["model"] != "vis-model" || out["max_tokens"] != float64(200) {
+		t.Errorf("config response = %+v", out)
+	}
+	if *lastPath != "POST /config" || (*last)["model"] != "vis-model" || (*last)["max_tokens"] != float64(200) {
+		t.Errorf("config not pushed to engine: %s %+v", *lastPath, *last)
+	}
+}
+
+func TestOmniPageHasNoCamera(t *testing.T) {
 	be := newTestBackend(t)
 	api := httptest.NewServer(NewServer(be))
 	defer api.Close()
@@ -230,24 +259,23 @@ func TestOmniPageAndStatus(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "getUserMedia") || !strings.Contains(string(body), "getDisplayMedia") {
-		t.Errorf("omni page missing media capture calls (status %d, %d bytes)", resp.StatusCode, len(body))
+	html := string(body)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /omni status = %d", resp.StatusCode)
 	}
-
-	// point at a dead upstream so the probe returns quickly
-	omniSetConfig(map[string]interface{}{"base_url": "http://127.0.0.1:1/v1"})
-	t.Cleanup(func() {
-		d := omniDefaults()
-		omniSetConfig(map[string]interface{}{"base_url": d.BaseURL})
-	})
-	st, err := http.Get(api.URL + "/api/omni/status")
-	if err != nil {
-		t.Fatalf("GET status: %v", err)
+	// the camera capture module is gone for good
+	for _, forbidden := range []string{"getUserMedia", "打开摄像头", "摄像头"} {
+		if strings.Contains(html, forbidden) {
+			t.Errorf("/omni page still mentions camera (%q)", forbidden)
+		}
 	}
-	defer st.Body.Close()
-	var out map[string]interface{}
-	_ = json.NewDecoder(st.Body).Decode(&out)
-	if out["reachable"] != false {
-		t.Errorf("dead upstream should be unreachable, got %+v", out)
+	// computer-use console essentials
+	for _, want := range []string{
+		"Computer Use", "/api/omni/windows", "/api/omni/select", "/api/omni/shot",
+		"/api/omni/step", "/api/omni/run", "/api/omni/stop", "/api/omni/state", "SendInput",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("/omni page missing %q", want)
+		}
 	}
 }

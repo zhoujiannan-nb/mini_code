@@ -130,14 +130,20 @@ func NewServer(be Backend) http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("POST /goal", s.handleGoal)
 
-	// Omni (video-in) demo: camera describe + screen-share control JSON. Kept on
-	// its own page so the main chat UI and its tests stay untouched.
+	// Omni computer-use console: takes over one application window, feeds its
+	// screenshot to the vision model and executes the returned tiny JSON control
+	// action for real. Thin proxy to the local computer-use engine (OMNI_ENGINE_URL).
 	mux.HandleFunc("GET /omni", s.handleOmniPage)
 	mux.HandleFunc("GET /api/omni/status", s.handleOmniStatus)
 	mux.HandleFunc("GET /api/omni/config", s.handleOmniConfig)
 	mux.HandleFunc("PUT /api/omni/config", s.handleOmniConfig)
-	mux.HandleFunc("POST /api/omni/frame", s.handleOmniFrame)
-	mux.HandleFunc("POST /api/omni/control/execute", s.handleOmniControlExecute)
+	mux.HandleFunc("GET /api/omni/windows", s.handleOmniWindows)
+	mux.HandleFunc("POST /api/omni/select", s.handleOmniSelect)
+	mux.HandleFunc("POST /api/omni/shot", s.handleOmniShot)
+	mux.HandleFunc("POST /api/omni/step", s.handleOmniStep)
+	mux.HandleFunc("POST /api/omni/run", s.handleOmniRun)
+	mux.HandleFunc("POST /api/omni/stop", s.handleOmniStop)
+	mux.HandleFunc("GET /api/omni/state", s.handleOmniState)
 
 	s.registerSuperRoutes(mux)
 
