@@ -170,6 +170,14 @@ func DefaultAppConfig() *AppConfig {
 }
 
 func GetConfigDir() (string, error) {
+	// MINICODE_HOME isolates an instance (config, db, sessions, plugins, logs)
+	// so a demo/dev build can run beside the live instance without touching it.
+	if dir := strings.TrimSpace(os.Getenv("MINICODE_HOME")); dir != "" {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return "", fmt.Errorf("cannot create config directory %s: %w", dir, err)
+		}
+		return dir, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("cannot get home directory: %w", err)
