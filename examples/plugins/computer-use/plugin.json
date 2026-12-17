@@ -210,6 +210,72 @@
         "run"
       ],
       "timeout_seconds": 300
+    },
+    {
+      "name": "cu_live",
+      "description": "Open (or focus) the user's own visible Google Chrome with their real logged-in profile and start the always-on real-time video stream agent: ~10 fps window capture, 0-1000 coordinate reference grid, frames pushed to the gpu8 vision sidecar. The model is NOT called while idle — it only acts when a text instruction arrives via cu_task. Use this first, then cu_task.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Page to open in the user's Chrome (default https://www.zhihu.com/)."
+          }
+        },
+        "required": []
+      },
+      "command": "python",
+      "args": [
+        "adapter.py",
+        "live"
+      ],
+      "timeout_seconds": 120
+    },
+    {
+      "name": "cu_task",
+      "description": "Run one-sentence real-time computer-use task on the always-on live video stream (cu_live must have been started): the agent looks at the fresh frame, outputs ONE tiny JSON action (0-1000 normalized coordinates: click/scroll/type/key/wait/done), executes it for real with SendInput, repeats until done, then goes back to waiting. Example instructions: '打开我的知乎刷下，点2个赞并评论' or '点一下页面上的登录按钮'. Returns {ok, result:{done,summary,likes,commented,elapsed_s}, steps, waiting}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "instruction": {
+            "type": "string",
+            "description": "What to do, in natural language (e.g. '打开我的知乎刷下，点2个赞并评论')."
+          },
+          "comment_text": {
+            "type": "string",
+            "description": "Comment text to publish when the instruction asks to comment (default 写得不错，学习了)."
+          },
+          "like_target": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20,
+            "description": "How many posts to like (default: parsed from the instruction)."
+          },
+          "max_steps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 40,
+            "description": "Maximum look-act steps (default 18 for like/comment tasks, 12 otherwise)."
+          },
+          "execute": {
+            "type": "boolean",
+            "description": "Actually perform input (default true). false = dry run."
+          },
+          "wait_s": {
+            "type": "number",
+            "description": "Max seconds to wait for the task to finish before returning state (default 90)."
+          }
+        },
+        "required": [
+          "instruction"
+        ]
+      },
+      "command": "python",
+      "args": [
+        "adapter.py",
+        "task"
+      ],
+      "timeout_seconds": 180
     }
   ]
 }

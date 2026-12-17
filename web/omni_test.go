@@ -42,6 +42,25 @@ func fakeEngine(t *testing.T) (*httptest.Server, *map[string]interface{}, *strin
 			fmt.Fprint(w, `{"ok":true,"running":false,"steps":[{"action":{"action":"done","summary":"ok"},"executed":true,"exec":{"executed":true,"describe":"done: ok"}}],"result":{"done":true,"final":"ok"},"target":{"hwnd":111,"title":"CU Test App"}}`)
 		case "/config":
 			fmt.Fprint(w, `{"ok":true}`)
+		case "/live/state":
+			fmt.Fprint(w, `{"ok":true,"stream":{"ready":true,"window":{"hwnd":222,"title":"知乎 - Chrome"},"frame":[649,1080],"fps":9.8,"captured":92,"pushed":80,"grid":true,"encode":{"encoded":31}},"agent":{"running":false,"phase":"待命","steps":[]},"waiting":{"active":true,"interval_s":2,"group_size":16,"ticks":3,"kept_tokens":16,"dropped_groups":2,"dropped_tokens":32,"last":{"seq":3,"signal":"waiting","cache":{"group_size":16,"dropped":16}}}}`)
+		case "/live/events":
+			fmt.Fprint(w, `{"ok":true,"events":[{"seq":1,"kind":"task","text":"开始指令: 打开知乎"}],"last_seq":1}`)
+		case "/live/start":
+			fmt.Fprint(w, `{"ok":true,"window":{"hwnd":222,"title":"知乎 - Chrome"},"pushed":12}`)
+		case "/live/task":
+			fmt.Fprint(w, `{"ok":true,"started":true,"instruction":"打开知乎刷一下"}`)
+		case "/live/stop":
+			fmt.Fprint(w, `{"ok":true,"stopped":true}`)
+		case "/live/abort":
+			fmt.Fprint(w, `{"ok":true,"aborting":true}`)
+		case "/live/browser":
+			fmt.Fprint(w, `{"ok":true,"reused":true,"window":{"hwnd":222,"title":"知乎 - Chrome"}}`)
+		case "/processes":
+			fmt.Fprint(w, `{"ok":true,"count":2,"processes":[{"pid":4,"name":"chrome.exe","mem_mb":512.5},{"pid":9,"name":"python.exe","mem_mb":33.1}]}`)
+		case "/live/frame":
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
 		default:
 			http.NotFound(w, r)
 		}
@@ -269,13 +288,132 @@ func TestOmniPageHasNoCamera(t *testing.T) {
 			t.Errorf("/omni page still mentions camera (%q)", forbidden)
 		}
 	}
-	// computer-use console essentials
+	// live video-stream agent console essentials
 	for _, want := range []string{
-		"Computer Use", "/api/omni/windows", "/api/omni/select", "/api/omni/shot",
-		"/api/omni/step", "/api/omni/run", "/api/omni/stop", "/api/omni/state", "SendInput",
+		"实时视频流", "/api/omni/live/state", "/api/omni/live/events",
+		"/api/omni/live/frame", "/api/omni/live/start", "/api/omni/live/task",
+		"/api/omni/live/stop", "/api/omni/live/abort", "/api/omni/live/browser",
+		"/api/omni/processes", "等待信号", "16 tokens", "坐标参考网格", "SendInput",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("/omni page missing %q", want)
 		}
+	}
+}
+
+func TestOmniLiveStateAndEventsProxy(t *testing.T) {
+	eng, _, lastPath := fakeEngine(t)
+	withEngine(t, eng.URL)
+	be := newTestBackend(t)
+	api := httptest.NewServer(NewServer(be))
+	defer api.Close()
+
+	resp, err := http.Get(api.URL + "/api/omni/live/state")
+	if err != nil {
+		t.Fatalf("GET live state: %v", err)
+	}
+	defer resp.Body.Close()
+	var out map[string]interface{}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if *lastPath != "GET /live/state" || out["ok"] != true {
+		t.Fatalf("live state proxy: %s %+v", *lastPath, out)
+	}
+	stream, _ := out["stream"].(map[string]interface{})
+	if stream == nil || stream["ready"] != true || stream["grid"] != true {
+		t.Errorf("stream state = %+v", out["stream"])
+	}
+	waiting, _ := out["waiting"].(map[string]interface{})
+	if waiting == nil || waiting["group_size"] != float64(16) || waiting["dropped_tokens"] != float64(32) {
+		t.Errorf("waiting heartbeat = %+v", out["waiting"])
+	}
+	agent, _ := out["agent"].(map[string]interface{})
+	if agent == nil || agent["running"] != false || agent["phase"] != "待命" {
+		t.Errorf("agent state = %+v", out["agent"])
+	}
+
+	resp2, err := http.Get(api.URL + "/api/omni/live/events?since=0")
+	if err != nil {
+		t.Fatalf("GET live events: %v", err)
+	}
+	defer resp2.Body.Close()
+	var ev map[string]interface{}
+	_ = json.NewDecoder(resp2.Body).Decode(&ev)
+	if ev["ok"] != true {
+		t.Errorf("live events = %+v", ev)
+	}
+	evs, _ := ev["events"].([]interface{})
+	if len(evs) != 1 {
+		t.Errorf("events = %+v", ev["events"])
+	}
+}
+
+func TestOmniLiveTaskStartStopAbortBrowser(t *testing.T) {
+	eng, last, lastPath := fakeEngine(t)
+	withEngine(t, eng.URL)
+	be := newTestBackend(t)
+	api := httptest.NewServer(NewServer(be))
+	defer api.Close()
+
+	post := func(path, body string) map[string]interface{} {
+		resp, err := http.Post(api.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]interface{}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		if resp.StatusCode != 200 {
+			t.Errorf("POST %s status=%d", path, resp.StatusCode)
+		}
+		return out
+	}
+
+	if out := post("/api/omni/live/start", `{}`); out["ok"] != true || *lastPath != "POST /live/start" {
+		t.Errorf("live start: %s %+v", *lastPath, out)
+	}
+	if out := post("/api/omni/live/task", `{"instruction":"打开知乎刷一下，点赞2个"}`); out["started"] != true || (*last)["instruction"] != "打开知乎刷一下，点赞2个" {
+		t.Errorf("live task: %s %+v", *lastPath, out)
+	}
+	if out := post("/api/omni/live/stop", `{}`); out["stopped"] != true || *lastPath != "POST /live/stop" {
+		t.Errorf("live stop: %s %+v", *lastPath, out)
+	}
+	if out := post("/api/omni/live/abort", `{}`); out["aborting"] != true || *lastPath != "POST /live/abort" {
+		t.Errorf("live abort: %s %+v", *lastPath, out)
+	}
+	if out := post("/api/omni/live/browser", `{"url":"https://www.zhihu.com/"}`); out["ok"] != true || (*last)["url"] != "https://www.zhihu.com/" {
+		t.Errorf("live browser: %s %+v", *lastPath, out)
+	}
+}
+
+func TestOmniLiveFrameAndProcesses(t *testing.T) {
+	eng, _, lastPath := fakeEngine(t)
+	withEngine(t, eng.URL)
+	be := newTestBackend(t)
+	api := httptest.NewServer(NewServer(be))
+	defer api.Close()
+
+	resp, err := http.Get(api.URL + "/api/omni/live/frame")
+	if err != nil {
+		t.Fatalf("GET live frame: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/jpeg" || len(body) < 4 {
+		t.Errorf("live frame: status=%d ct=%q len=%d path=%s", resp.StatusCode, resp.Header.Get("Content-Type"), len(body), *lastPath)
+	}
+
+	resp2, err := http.Get(api.URL + "/api/omni/processes?limit=10")
+	if err != nil {
+		t.Fatalf("GET processes: %v", err)
+	}
+	defer resp2.Body.Close()
+	var out map[string]interface{}
+	_ = json.NewDecoder(resp2.Body).Decode(&out)
+	if out["ok"] != true || *lastPath != "GET /processes" {
+		t.Errorf("processes: %s %+v", *lastPath, out)
+	}
+	procs, _ := out["processes"].([]interface{})
+	if len(procs) != 2 {
+		t.Errorf("processes = %+v", out["processes"])
 	}
 }

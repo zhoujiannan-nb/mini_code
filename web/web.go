@@ -144,6 +144,17 @@ func NewServer(be Backend) http.Handler {
 	mux.HandleFunc("POST /api/omni/run", s.handleOmniRun)
 	mux.HandleFunc("POST /api/omni/stop", s.handleOmniStop)
 	mux.HandleFunc("GET /api/omni/state", s.handleOmniState)
+	// live video-stream agent (always-on 10fps window stream + text-triggered
+	// actions + waiting heartbeat with 16-token group cache eviction)
+	mux.HandleFunc("GET /api/omni/live/state", s.handleOmniLiveState)
+	mux.HandleFunc("GET /api/omni/live/events", s.handleOmniLiveEvents)
+	mux.HandleFunc("GET /api/omni/live/frame", s.handleOmniLiveFrame)
+	mux.HandleFunc("POST /api/omni/live/start", s.handleOmniLiveStart)
+	mux.HandleFunc("POST /api/omni/live/task", s.handleOmniLiveTask)
+	mux.HandleFunc("POST /api/omni/live/stop", s.handleOmniLiveStop)
+	mux.HandleFunc("POST /api/omni/live/abort", s.handleOmniLiveAbort)
+	mux.HandleFunc("POST /api/omni/live/browser", s.handleOmniLiveBrowser)
+	mux.HandleFunc("GET /api/omni/processes", s.handleOmniProcesses)
 
 	s.registerSuperRoutes(mux)
 

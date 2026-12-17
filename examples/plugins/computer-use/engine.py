@@ -210,9 +210,12 @@ def bring_to_front(hwnd, maximize=False):
             win32gui.ShowWindow(hwnd, SW_RESTORE)
         if maximize and not win32gui.IsZoomed(hwnd):
             win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+        # Fast path: already the foreground window and no resize requested ->
+        # nothing to do (the old unconditional sleeps cost ~170 ms per action).
+        if win32gui.GetForegroundWindow() == hwnd:
+            return True
     except Exception:
         pass
-    time.sleep(0.05)
     if win32gui.GetForegroundWindow() != hwnd:
         try:
             fg = win32gui.GetForegroundWindow()
@@ -230,7 +233,7 @@ def bring_to_front(hwnd, maximize=False):
                     win32process.AttachThreadInput(fg_tid, cur_tid, False)
         except Exception:
             pass
-    time.sleep(0.12)
+    time.sleep(0.03)
     return win32gui.GetForegroundWindow() == hwnd
 
 
@@ -529,14 +532,22 @@ def _as_int(v):
         return None
 
 
-def execute_action(act, win, frame_w, frame_h, rect=None):
-    """Execute one control action against the target window. Returns a dict."""
+def execute_action(act, win, frame_w, frame_h, rect=None, fixed_rect=False, coord_space="pixel"):
+    """Execute one control action against the target window. Returns a dict.
+
+    ``rect`` is the screen region the captured frame covers (it may be cropped,
+    e.g. browser chrome stripped).  When ``fixed_rect`` is true that region is
+    trusted as-is; otherwise the live window rect is re-read (the window may
+    have moved since it was enumerated).  ``coord_space`` is either "pixel"
+    (x/y in frame pixels) or "norm1000" (x/y in 0..1000 normalized units,
+    which is how the vision model actually answers).
+    """
     a = str(act.get("action") or "").strip()
     res = {"executed": False, "action": a, "describe": describe_action(act)}
     if rect is None:
         rect = list(win["rect"]) if win else list(win32gui.GetWindowRect(win32gui.GetForegroundWindow()))
     l, t, r, b = rect
-    if win:
+    if win and not fixed_rect:
         # re-read the live rect: the window may have moved since enumeration
         try:
             rl, rt, rr, rb = win32gui.GetWindowRect(win["hwnd"])
@@ -550,6 +561,10 @@ def execute_action(act, win, frame_w, frame_h, rect=None):
         fy = _as_int(y)
         if fx is None or fy is None:
             return None
+        if coord_space == "norm1000":
+            # model answers in a 0..1000 grid: map onto the frame, then onto screen
+            fx = int(round(fx / 1000.0 * (frame_w or 1000)))
+            fy = int(round(fy / 1000.0 * (frame_h or 1000)))
         if frame_w and frame_h:
             fpsx = l + int(round(fx * (r - l) / float(frame_w)))
             fpsy = t + int(round(fy * (b - t) / float(frame_h)))
@@ -907,7 +922,7 @@ def _public_win(w):
 # ---------------------------------------------------------------------------
 # HTTP service
 # ---------------------------------------------------------------------------
-def make_handler(engine):
+def make_handler(engine, live=None):
     class H(BaseHTTPRequestHandler):
         server_version = "MiniCodeCU/1.0"
 
@@ -943,6 +958,36 @@ def make_handler(engine):
                     wins = list_windows()
                     self._send(200, {"ok": True, "windows": wins})
                     return
+                if path == "/processes":
+                    q = self.path.split("?", 1)[1] if "?" in self.path else ""
+                    limit = 80
+                    want = ""
+                    for kv in q.split("&"):
+                        if kv.startswith("limit="):
+                            try:
+                                limit = max(1, min(400, int(kv.split("=", 1)[1])))
+                            except Exception:
+                                pass
+                        if kv.startswith("q="):
+                            want = kv.split("=", 1)[1].strip().lower()
+                    rows = []
+                    for p in psutil.process_iter(["pid", "name", "memory_info", "cpu_percent"]):
+                        try:
+                            info = p.info
+                            name = info.get("name") or ""
+                            if want and want not in name.lower() and want not in str(info.get("pid")):
+                                continue
+                            mi = info.get("memory_info")
+                            rows.append({
+                                "pid": int(info.get("pid") or 0),
+                                "name": name,
+                                "mem_mb": round((mi.rss if mi else 0) / 1048576.0, 1),
+                            })
+                        except Exception:
+                            continue
+                    rows.sort(key=lambda r: -r["mem_mb"])
+                    self._send(200, {"ok": True, "count": len(rows), "processes": rows[:limit]})
+                    return
                 if path == "/state":
                     q = self.path.split("?", 1)[1] if "?" in self.path else ""
                     self._send(200, engine.state(with_image=("image=1" in q)))
@@ -951,6 +996,32 @@ def make_handler(engine):
                     cap = engine.shot()
                     self._send(200, {"ok": True, **cap})
                     return
+                if path == "/live/frame":
+                    jpg = live.stream.latest_jpeg() if (live and live.stream) else None
+                    if not jpg:
+                        self._send(404, {"ok": False, "error": "no frame"})
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(len(jpg)))
+                    self.end_headers()
+                    self.wfile.write(jpg)
+                    return
+                if live is not None and path.startswith("/live/"):
+                    query = {}
+                    if "?" in self.path:
+                        try:
+                            from urllib.parse import parse_qs
+                            query = {k: v[0] for k, v in parse_qs(self.path.split("?", 1)[1]).items()}
+                        except Exception:
+                            query = {}
+                    try:
+                        out = live.handle_get(path, query)
+                    except TypeError:
+                        out = live.handle_get(path)
+                    if out is not None:
+                        self._send(200, out)
+                        return
                 self._send(404, {"ok": False, "error": "not found"})
             except Exception as e:
                 self._send(200, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
@@ -1007,6 +1078,11 @@ def make_handler(engine):
                     engine.stop()
                     self._send(200, {"ok": True, "stopping": True})
                     return
+                if live is not None and path.startswith("/live/"):
+                    out = live.handle_post(path, body)
+                    if out is not None:
+                        self._send(200, out)
+                        return
                 self._send(404, {"ok": False, "error": "not found"})
             except Exception as e:
                 self._send(200, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
@@ -1016,7 +1092,13 @@ def make_handler(engine):
 
 def serve(port=9022, host="127.0.0.1"):
     eng = Engine()
-    srv = ThreadingHTTPServer((host, int(port)), make_handler(eng))
+    live = None
+    try:
+        import live as live_mod
+        live = live_mod.LiveService(eng.cfg)
+    except Exception as e:  # pragma: no cover
+        print("live stream service disabled: %s: %s" % (type(e).__name__, e), flush=True)
+    srv = ThreadingHTTPServer((host, int(port)), make_handler(eng, live))
     print("computer-use engine listening on http://%s:%d" % (host, int(port)), flush=True)
     try:
         srv.serve_forever()

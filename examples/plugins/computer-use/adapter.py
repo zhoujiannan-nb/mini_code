@@ -9,6 +9,8 @@ Each tool appends a subcommand after `adapter.py` in plugin.json:
   screen   -> capture the target window and return its JPEG path for read_image
   act      -> one tiny JSON control action (click/type/key/scroll/drag/wait/done)
   run      -> autonomous loop: capture -> model -> execute, up to max_steps
+  live     -> open the user's visible Chrome + start the always-on video stream
+  task     -> one-sentence real-time task on that stream (wait until it ends)
 
 The vision model config comes from the environment (OMNI_BASE_URL/OMNI_API_KEY/
 OMNI_MODEL/OMNI_MAX_TOKENS/OMNI_TIMEOUT_SEC) or from cu.json next to this file.
@@ -21,6 +23,8 @@ import json
 import os
 import sys
 import time
+import urllib.error
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -39,12 +43,37 @@ def load_cfg():
         try:
             with open(p, "r", encoding="utf-8") as f:
                 extra = json.load(f)
-            for k in ("base_url", "api_key", "model", "max_tokens", "timeout_sec"):
+            for k in ("base_url", "api_key", "model", "max_tokens", "timeout_sec", "engine_url"):
                 if extra.get(k):
                     cfg[k] = extra[k]
         except Exception:
             pass
+    if not cfg.get("engine_url"):
+        cfg["engine_url"] = os.environ.get("OMNI_ENGINE_URL") or "http://127.0.0.1:9022"
     return cfg
+
+
+def live_call(method, path, body=None, timeout=120):
+    """Call the local live video-stream engine (engine.py serve on :9022)."""
+    cfg = load_cfg()
+    url = str(cfg.get("engine_url") or "http://127.0.0.1:9022").rstrip("/") + path
+    data = None
+    headers = {}
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+    except Exception as e:
+        raise RuntimeError("实时视频流引擎不可达（%s）：%s" % (url, e))
+    try:
+        return json.loads(raw)
+    except Exception:
+        raise RuntimeError("实时视频流引擎返回非法 JSON：%s" % raw[:200])
 
 
 def read_last():
@@ -244,7 +273,61 @@ def cmd_run(params):
     return json.dumps(out, ensure_ascii=False, indent=1)
 
 
-CMDS = {"windows": cmd_windows, "screen": cmd_screen, "act": cmd_act, "run": cmd_run}
+def cmd_live(params):
+    """Open/focus the user's visible Chrome and start the always-on stream."""
+    url = (params.get("url") or "https://www.zhihu.com/").strip()
+    opened = live_call("POST", "/live/browser", {"url": url}, timeout=60)
+    body = {"url": url}
+    for k in ("hwnd", "window", "fps", "max_side", "fixed_w", "fixed_h", "grid"):
+        if params.get(k) is not None:
+            body[k] = params[k]
+    st = live_call("POST", "/live/start", body, timeout=30)
+    out = {"ok": bool(st.get("ok")), "browser": opened, "stream": st}
+    if not st.get("ok"):
+        out["error"] = st.get("error") or "启动视频流失败"
+    return out
+
+
+def cmd_task(params):
+    """One-sentence real-time task on the always-on video stream."""
+    instr = (params.get("instruction") or params.get("goal") or params.get("prompt") or "").strip()
+    if not instr:
+        return "需要 instruction（一句话要做什么，例如：打开我的知乎刷下，点2个赞并评论）"
+    body = {"instruction": instr}
+    for k in ("like_target", "comment_text", "max_steps", "settle_ms", "execute",
+              "url", "nav_url", "scroll_first"):
+        if params.get(k) is not None:
+            body[k] = params[k]
+    t0 = time.time()
+    started = live_call("POST", "/live/task", body, timeout=60)
+    if not started.get("ok"):
+        return {"ok": False, "error": started.get("error") or "启动任务失败"}
+    deadline = time.time() + max(10.0, float(params.get("wait_s") or 90.0))
+    st = {}
+    while time.time() < deadline:
+        try:
+            st = live_call("GET", "/live/state", timeout=15)
+        except RuntimeError:
+            time.sleep(0.5)
+            continue
+        ag = st.get("agent") or {}
+        if not ag.get("running") and (ag.get("result") or ag.get("error") or ag.get("steps")):
+            break
+        time.sleep(0.4)
+    ag = (st or {}).get("agent") or {}
+    return {
+        "ok": True,
+        "instruction": instr,
+        "result": ag.get("result"),
+        "steps": ag.get("steps") or [],
+        "error": ag.get("error") or "",
+        "elapsed_ms": int((time.time() - t0) * 1000),
+        "waiting": (st or {}).get("waiting"),
+    }
+
+
+CMDS = {"windows": cmd_windows, "screen": cmd_screen, "act": cmd_act, "run": cmd_run,
+        "live": cmd_live, "task": cmd_task}
 
 
 def main(argv):
@@ -256,6 +339,8 @@ def main(argv):
         out = CMDS[argv[1]](params)
     except Exception as e:
         out = "Error: %s: %s" % (type(e).__name__, e)
+    if not isinstance(out, str):
+        out = json.dumps(out, ensure_ascii=False, indent=1)
     sys.stdout.buffer.write(out.encode("utf-8"))
     return 0
 
