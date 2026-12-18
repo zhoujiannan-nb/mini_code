@@ -43,6 +43,7 @@ class PushSource(BaseSource):
         self._frame = None
         self._seq = 0
         self._closed = False
+        self._ts = 0.0
         self.wait_s = wait_s
 
     def open(self) -> None:
@@ -57,6 +58,12 @@ class PushSource(BaseSource):
         with self._cond:
             self._frame = bgr
             self._seq += 1
+            # Callers that only have a JPEG (the legacy HTTP endpoints) do not
+            # pass ``ts``; in that case stamp the frame when it reaches the
+            # sidecar.  A WebSocket client can pass the *capture* timestamp so
+            # freshness checks after an action are not fooled by a frame that
+            # was already in flight when the action happened.
+            self._ts = float(ts) if ts is not None else time.time()
             self._cond.notify_all()
             return self._seq
 
@@ -69,7 +76,8 @@ class PushSource(BaseSource):
             if self._frame is None:
                 return None
             fr = self._frame
-        return Frame(ts=time.time(), bgr=fr)
+            ts = self._ts or time.time()
+        return Frame(ts=ts, bgr=fr)
 
 
 class OpenCVSource(BaseSource):

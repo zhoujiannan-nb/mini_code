@@ -1,0 +1,9 @@
+# Omni computer-use engine (Windows). Tested on Python 3.14, 2026-12-18.
+# windows-capture supplies the occluded-window WGC backend; without it the
+# engine can only fall back to PrintWindow for native windows.
+Pillow>=12.3.0
+playwright>=1.62.0
+psutil>=7.2.2
+pywin32>=312
+websockets>=16.0
+windows-capture>=2.0.1; sys_platform == "win32"

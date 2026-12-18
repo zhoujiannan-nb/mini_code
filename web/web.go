@@ -155,6 +155,14 @@ func NewServer(be Backend) http.Handler {
 	mux.HandleFunc("POST /api/omni/live/abort", s.handleOmniLiveAbort)
 	mux.HandleFunc("POST /api/omni/live/browser", s.handleOmniLiveBrowser)
 	mux.HandleFunc("GET /api/omni/processes", s.handleOmniProcesses)
+	// session WebSocket agent: local window/desktop stream -> gpu8 sidecar over
+	// one bidirectional WebSocket; only a task triggers an LLM step.
+	mux.HandleFunc("GET /api/omni/session/state", s.handleOmniSessionState)
+	mux.HandleFunc("GET /api/omni/session/frame", s.handleOmniSessionFrame)
+	mux.HandleFunc("POST /api/omni/session/start", s.handleOmniSessionStart)
+	mux.HandleFunc("POST /api/omni/session/task", s.handleOmniSessionTask)
+	mux.HandleFunc("POST /api/omni/session/abort", s.handleOmniSessionAbort)
+	mux.HandleFunc("POST /api/omni/session/stop", s.handleOmniSessionStop)
 
 	s.registerSuperRoutes(mux)
 
@@ -170,7 +178,6 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
-
 
 func (s *server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if s.tryServeUIAsset(w, r) {
@@ -197,7 +204,6 @@ func (s *server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	w.Write(b)
 }
-
 
 var userAvatarPrefixes = []string{
 	"data:image/jpeg;base64,",
@@ -275,7 +281,6 @@ func (s *server) handleAgentAvatarSet(w http.ResponseWriter, r *http.Request) {
 	s.saveAvatarConfig(w, avatar, func(c *config.AppConfig, v string) { c.AgentAvatar = v })
 }
 
-
 func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -284,49 +289,48 @@ func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.be.Status())
 }
 
-
 type SessionSummary struct {
-	SessionID string `json:"session_id"`
-	ParentID  string `json:"parent_id,omitempty"`
-	Title     string `json:"title"`
-	Status    string `json:"status"`
-	Model     string `json:"model,omitempty"`
-	Active bool `json:"active"`
-	ChildrenActive bool   `json:"children_active"`
-	AgentRole      string `json:"agent_role"`
-	Mode           string `json:"mode"`
-	WorkDir        string `json:"work_dir"`
-	ChannelKey     string `json:"channel_key,omitempty"`
-	WorkerID         string `json:"worker_id,omitempty"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
- 	MessageCount     int    `json:"message_count"`
-	Tokens int64 `json:"tokens"`
+	SessionID       string `json:"session_id"`
+	ParentID        string `json:"parent_id,omitempty"`
+	Title           string `json:"title"`
+	Status          string `json:"status"`
+	Model           string `json:"model,omitempty"`
+	Active          bool   `json:"active"`
+	ChildrenActive  bool   `json:"children_active"`
+	AgentRole       string `json:"agent_role"`
+	Mode            string `json:"mode"`
+	WorkDir         string `json:"work_dir"`
+	ChannelKey      string `json:"channel_key,omitempty"`
+	WorkerID        string `json:"worker_id,omitempty"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+	MessageCount    int    `json:"message_count"`
+	Tokens          int64  `json:"tokens"`
 	Thinking        string `json:"thinking,omitempty"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
-	JobsRunning int `json:"jobs_running,omitempty"`
-	JobsTotal   int `json:"jobs_total,omitempty"`
+	JobsRunning     int    `json:"jobs_running,omitempty"`
+	JobsTotal       int    `json:"jobs_total,omitempty"`
 }
 
 func (s *server) summarize(r *session.SessionRecord) SessionSummary {
 	thinking, effort := reasoningOf(r)
 	sum := SessionSummary{
-		SessionID:        r.SessionID,
-		ParentID:         r.ParentID,
-		Title:            r.Title,
-		Status:           r.Status,
-		Active:           s.be.Hub().ActiveTask(r.SessionID),
-		AgentRole:        r.AgentRole,
-		Mode:             s.be.Mgr().ModeOf(r.SessionID),
-		Model:            r.ModelKey,
-		WorkDir:          r.WorkDir,
-		ChannelKey:       r.ChannelKey,
-		WorkerID:         r.WorkerID,
-		CreatedAt:        r.CreatedAt,
-		UpdatedAt:        r.UpdatedAt,
-		MessageCount:     len(r.Messages),
-		Thinking:         thinking,
-		ReasoningEffort:  effort,
+		SessionID:       r.SessionID,
+		ParentID:        r.ParentID,
+		Title:           r.Title,
+		Status:          r.Status,
+		Active:          s.be.Hub().ActiveTask(r.SessionID),
+		AgentRole:       r.AgentRole,
+		Mode:            s.be.Mgr().ModeOf(r.SessionID),
+		Model:           r.ModelKey,
+		WorkDir:         r.WorkDir,
+		ChannelKey:      r.ChannelKey,
+		WorkerID:        r.WorkerID,
+		CreatedAt:       r.CreatedAt,
+		UpdatedAt:       r.UpdatedAt,
+		MessageCount:    len(r.Messages),
+		Thinking:        thinking,
+		ReasoningEffort: effort,
 	}
 	sum.JobsRunning, sum.JobsTotal = s.jobCounts(r.SessionID)
 	sum.Tokens = tokensOf(r.Metadata)
@@ -590,12 +594,12 @@ func (s *server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	}
 	persistFailures, persistErr := sess.PersistHealth()
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"session":  sum,
-		"messages": messageViews(all),
-		"tokens": sess.CalibratedTokenCount(),
-		"usage_tokens": tokensOf(rec.Metadata),
-		"context_window": s.be.Mgr().ContextWindowFor(rec.ModelKey),
-		"last_usage": sess.LastUsage(),
+		"session":          sum,
+		"messages":         messageViews(all),
+		"tokens":           sess.CalibratedTokenCount(),
+		"usage_tokens":     tokensOf(rec.Metadata),
+		"context_window":   s.be.Mgr().ContextWindowFor(rec.ModelKey),
+		"last_usage":       sess.LastUsage(),
 		"persist_failures": persistFailures,
 		"persist_error":    persistErr,
 	})
@@ -674,7 +678,7 @@ func (s *server) handleSessionEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"events":   events,
 		"last_seq": lastSeq,
-		"active": s.be.Mgr().TaskRunning(id),
+		"active":   s.be.Mgr().TaskRunning(id),
 	})
 }
 
@@ -797,7 +801,6 @@ func (s *server) handleSessionsBulk(w http.ResponseWriter, r *http.Request) {
 		"fail_count": len(failed),
 	})
 }
-
 
 func (s *server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -960,16 +963,15 @@ func (s *server) handleListChildren(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-
 type SendMessageRequest struct {
-	SessionID        string   `json:"session_id"`
-	Content          string   `json:"content"`
-	Images           []string `json:"images,omitempty"`
-	Mode             string   `json:"mode,omitempty"`
-	Model            string   `json:"model,omitempty"`
-	Thinking         string   `json:"thinking,omitempty"`
-	ReasoningEffort  string   `json:"reasoning_effort,omitempty"`
-	WorkerID         string   `json:"worker_id,omitempty"`
+	SessionID       string   `json:"session_id"`
+	Content         string   `json:"content"`
+	Images          []string `json:"images,omitempty"`
+	Mode            string   `json:"mode,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	Thinking        string   `json:"thinking,omitempty"`
+	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
+	WorkerID        string   `json:"worker_id,omitempty"`
 }
 
 const (
@@ -1065,7 +1067,6 @@ func (s *server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
 func (s *server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 	if s.be.Approvals() == nil {
 		writeJSON(w, http.StatusOK, []approval.PendingInfo{})
@@ -1100,7 +1101,6 @@ func (s *server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 	slog.Info("approval decided via web", "id", id, "approved", approved)
 	writeJSON(w, http.StatusOK, d)
 }
-
 
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	fl, ok := w.(http.Flusher)
@@ -1142,7 +1142,6 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
-
 
 func (s *server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.be.GetConfig())
@@ -1237,7 +1236,6 @@ func (s *server) handleFsSearch(w http.ResponseWriter, r *http.Request) {
 		"count":    len(hits),
 	})
 }
-
 
 type GoalRequest struct {
 	Goal       string `json:"goal"`

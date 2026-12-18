@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -117,6 +118,46 @@ func TestAltNudgeEscalatesOnce(t *testing.T) {
 	}
 	if got := countNudges(res.Messages, altNudgeSecondPhrase); got != 1 {
 		t.Fatalf("expected exactly 1 second-level alternating nudge, got %d", got)
+	}
+}
+
+func TestAlternatingOmniCallsWithFreshTokensAreStillNudged(t *testing.T) {
+	reg := tools.NewToolRegistry()
+	reg.Register(&fakeTool{name: "omni_act", result: "ok"})
+
+	var requests int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(atomic.AddInt64(&requests, 1))
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n <= 6 {
+			key := "Up"
+			if n%2 == 0 {
+				key = "Down"
+			}
+			// Every action has a fresh token, exactly like the real tool.
+			args := fmt.Sprintf(`{\"snapshot_token\":\"17660000%02d.0\",\"action\":\"key\",\"key\":\"%s\"}`, n, key)
+			writeSSEChunk(w, sseToolCallChunk("omni_act", args, "tool_calls"))
+		} else {
+			writeSSEChunk(w, sseTextChunk("done", "stop"))
+		}
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	loop, client := newTestLoop(t, srv.URL)
+	defer client.Close()
+	loop.tools = reg
+	loop.maxTurns = 20
+
+	res, err := loop.Run(context.Background(), "system prompt", "solve a puzzle", nil)
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success, got error: %q", res.Error)
+	}
+	if got := countNudges(res.Messages, altNudgeFirstPhrase); got != 1 {
+		t.Fatalf("changing snapshot_token hid the alternating loop: got %d nudges, want 1", got)
 	}
 }
 

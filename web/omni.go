@@ -32,12 +32,12 @@ import (
 // ---------------------------------------------------------------------------
 
 type omniConfig struct {
-	EngineURL  string  `json:"engine_url"`
-	BaseURL    string  `json:"base_url"`
-	APIKey     string  `json:"api_key"`
-	Model      string  `json:"model"`
-	MaxTokens  int     `json:"max_tokens"`
-	TimeoutSec int     `json:"timeout_sec"`
+	EngineURL  string `json:"engine_url"`
+	BaseURL    string `json:"base_url"`
+	APIKey     string `json:"api_key"`
+	Model      string `json:"model"`
+	MaxTokens  int    `json:"max_tokens"`
+	TimeoutSec int    `json:"timeout_sec"`
 }
 
 func omniDefaults() omniConfig {
@@ -374,6 +374,53 @@ func (s *server) handleOmniLiveFrame(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Write(img)
+}
+
+// ---------------------------------------------------------------------------
+// Session WebSocket agent (/api/omni/session/*).
+//
+// Unlike the legacy /live/* HTTP ask loop, this keeps one bidirectional
+// WebSocket open between the local engine and the gpu8 sidecar.  JPEG frames
+// flow continuously and are gated/encoded on the sidecar; the model is only
+// called after a text task.  State is read from the local engine, which
+// mirrors the sidecar's latest state snapshot.
+// ---------------------------------------------------------------------------
+
+func (s *server) handleOmniSessionState(w http.ResponseWriter, r *http.Request) {
+	s.omniProxyWithBody(w, r, "GET", "/live/session/state", 8*time.Second)
+}
+
+func (s *server) handleOmniSessionStart(w http.ResponseWriter, r *http.Request) {
+	s.omniProxyWithBody(w, r, "POST", "/live/session/start", 30*time.Second)
+}
+
+func (s *server) handleOmniSessionTask(w http.ResponseWriter, r *http.Request) {
+	s.omniProxyWithBody(w, r, "POST", "/live/session/task", 15*time.Second)
+}
+
+func (s *server) handleOmniSessionAbort(w http.ResponseWriter, r *http.Request) {
+	s.omniProxyWithBody(w, r, "POST", "/live/session/abort", 8*time.Second)
+}
+
+func (s *server) handleOmniSessionStop(w http.ResponseWriter, r *http.Request) {
+	s.omniProxyWithBody(w, r, "POST", "/live/session/stop", 10*time.Second)
+}
+
+func (s *server) handleOmniSessionFrame(w http.ResponseWriter, r *http.Request) {
+	code, raw, err := omniEngineCall("GET", "/live/session/frame", nil, 5*time.Second)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]interface{}{
+			"ok": false, "error": "computer-use 引擎不可达: " + err.Error()})
+		return
+	}
+	if code != http.StatusOK || len(raw) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]interface{}{
+			"ok": false, "error": "暂无会话画面，请先开始会话"})
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(raw)
 }
 
 // (the console page template lives in omni_page.go)

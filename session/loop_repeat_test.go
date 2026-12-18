@@ -162,6 +162,21 @@ func TestToolCallSignatureCanonical(t *testing.T) {
 	}
 }
 
+func TestToolCallSignatureIgnoresVolatileOmniFields(t *testing.T) {
+	a := toolCallSignature(provider.ToolCall{Function: provider.FuncCall{
+		Name: "omni_act", Arguments: `{"snapshot_token":"1766000000.1","action":"key","key":"Up","note":"row 2"}`}})
+	b := toolCallSignature(provider.ToolCall{Function: provider.FuncCall{
+		Name: "omni_act", Arguments: `{"action":"key","note":"try again","snapshot_token":"1766000002.9","key":"Up"}`}})
+	c := toolCallSignature(provider.ToolCall{Function: provider.FuncCall{
+		Name: "omni_act", Arguments: `{"snapshot_token":"1766000003.2","action":"key","key":"Down"}`}})
+	if a != b {
+		t.Fatalf("new snapshot token / note must not hide a repeated Omni action:\n%q\n%q", a, b)
+	}
+	if a == c {
+		t.Fatal("a different Omni key must still have a different signature")
+	}
+}
+
 type fakeTool struct {
 	name   string
 	result string

@@ -48,6 +48,8 @@ import win32api
 import psutil
 from PIL import Image, ImageGrab
 
+import input_background as BI
+
 user32 = ctypes.windll.user32
 
 ULONG_PTR = ctypes.c_size_t
@@ -532,7 +534,16 @@ def _as_int(v):
         return None
 
 
-def execute_action(act, win, frame_w, frame_h, rect=None, fixed_rect=False, coord_space="pixel"):
+def _repeat_count(act, maximum=20):
+    """Clamp the optional key-batch count; malformed values mean one press."""
+    n = _as_int((act or {}).get("repeat")) if isinstance(act, dict) else None
+    if n is None:
+        return 1
+    return max(1, min(int(maximum), n))
+
+
+def execute_action(act, win, frame_w, frame_h, rect=None, fixed_rect=False, coord_space="pixel",
+                   input_mode="system"):
     """Execute one control action against the target window. Returns a dict.
 
     ``rect`` is the screen region the captured frame covers (it may be cropped,
@@ -541,9 +552,16 @@ def execute_action(act, win, frame_w, frame_h, rect=None, fixed_rect=False, coor
     have moved since it was enumerated).  ``coord_space`` is either "pixel"
     (x/y in frame pixels) or "norm1000" (x/y in 0..1000 normalized units,
     which is how the vision model actually answers).
+
+    ``input_mode`` is "background" (PostMessage, no host pointer/foreground),
+    "system_gated" (existing SendInput with a user-activity quiet gap), or the
+    legacy "system" (existing callers; no gating).  Model-facing Omni sessions
+    pass "background" by default and "system_gated" only after an explicit
+    "allow system keyboard and mouse" opt-in.
     """
     a = str(act.get("action") or "").strip()
-    res = {"executed": False, "action": a, "describe": describe_action(act)}
+    res = {"executed": False, "action": a, "describe": describe_action(act),
+           "input_mode": str(input_mode or "system")}
     if rect is None:
         rect = list(win["rect"]) if win else list(win32gui.GetWindowRect(win32gui.GetForegroundWindow()))
     l, t, r, b = rect
@@ -574,16 +592,64 @@ def execute_action(act, win, frame_w, frame_h, rect=None, fixed_rect=False, coor
         fpsy = max(t + 1, min(b - 2, fpsy))
         return fpsx, fpsy
 
+    def background_failed(exc):
+        res.update(executed=False, dispatched=False,
+                   error=str(exc), error_code=str(exc).split(":", 1)[0])
+        return res
+
+    def system_gate():
+        """Check the quiet gap before the first system side effect."""
+        if input_mode != "system_gated":
+            return None
+        ok, info = BI.activity().wait_for_quiet(500, 1000, keyboard_only=False)
+        if not ok:
+            res.update(executed=False, dispatched=False, error=info.get("error", "USER_ACTIVE"),
+                       error_code=info.get("code", "USER_ACTIVE"), user_gap=info)
+            return False
+        if win and int(win.get("hwnd") or 0):
+            hwnd = int(win["hwnd"])
+            if win32gui.GetForegroundWindow() != hwnd:
+                bring_to_front(hwnd)
+                ok, info = BI.activity().wait_for_quiet(500, 1000, keyboard_only=False)
+                if not ok:
+                    res.update(executed=False, dispatched=False,
+                               error=info.get("error", "USER_ACTIVE"),
+                               error_code=info.get("code", "USER_ACTIVE"), user_gap=info)
+                    return False
+            if win32gui.GetForegroundWindow() != hwnd:
+                res.update(executed=False, dispatched=False,
+                           error="WINDOW_NOT_FOREGROUND: 系统输入要求目标窗口位于前台；"
+                                 "未能激活它，未发送输入",
+                           error_code="WINDOW_NOT_FOREGROUND")
+                return False
+        res["user_gap"] = info
+        return True
+
     try:
         if a in ("click", "double_click", "right_click"):
             p = to_phys(act.get("x"), act.get("y"))
             if p is None:
                 res["error"] = "%s needs numeric x/y" % a
                 return res
+            if input_mode == "background":
+                if not win:
+                    res.update(error="UNSUPPORTED: 后台点击需要具体窗口，不能用于整个桌面")
+                    return res
+                try:
+                    detail = BI.click(int(win["hwnd"]), int(p[0]), int(p[1]),
+                                      button=("right" if a == "right_click" else "left"),
+                                      count=(2 if a == "double_click" else 1))
+                    res.update(executed=True, dispatched=True, target={"x": p[0], "y": p[1]}, **detail)
+                except Exception as e:
+                    background_failed(e)
+                return res
+            gate = system_gate()
+            if gate is False:
+                return res
             if win:
                 bring_to_front(win["hwnd"])
             _click(p[0], p[1], right=(a == "right_click"), count=(2 if a == "double_click" else 1))
-            res.update(executed=True, target={"x": p[0], "y": p[1]})
+            res.update(executed=True, dispatched=True, target={"x": p[0], "y": p[1]})
             return res
         if a == "drag":
             p1 = to_phys(act.get("x"), act.get("y"))
@@ -591,10 +657,26 @@ def execute_action(act, win, frame_w, frame_h, rect=None, fixed_rect=False, coor
             if p1 is None or p2 is None:
                 res["error"] = "drag needs numeric x/y/x2/y2"
                 return res
+            if input_mode == "background":
+                if not win:
+                    res.update(error="UNSUPPORTED: 后台拖拽需要具体窗口，不能用于整个桌面")
+                    return res
+                try:
+                    detail = BI.drag(int(win["hwnd"]), int(p1[0]), int(p1[1]),
+                                     int(p2[0]), int(p2[1]))
+                    res.update(executed=True, dispatched=True,
+                               target={"x": p1[0], "y": p1[1]},
+                               target2={"x": p2[0], "y": p2[1]}, **detail)
+                except Exception as e:
+                    background_failed(e)
+                return res
+            gate = system_gate()
+            if gate is False:
+                return res
             if win:
                 bring_to_front(win["hwnd"])
             _drag(p1[0], p1[1], p2[0], p2[1])
-            res.update(executed=True, target={"x": p1[0], "y": p1[1]},
+            res.update(executed=True, dispatched=True, target={"x": p1[0], "y": p1[1]},
                        target2={"x": p2[0], "y": p2[1]})
             return res
         if a == "type":
@@ -602,20 +684,55 @@ def execute_action(act, win, frame_w, frame_h, rect=None, fixed_rect=False, coor
             if not isinstance(text, str) or text == "":
                 res["error"] = "type needs non-empty text"
                 return res
+            if input_mode == "background":
+                if not win:
+                    res.update(error="UNSUPPORTED: 后台键入需要具体窗口，不能用于整个桌面")
+                    return res
+                try:
+                    detail = BI.type_text(int(win["hwnd"]), text)
+                    res.update(executed=True, dispatched=True, text=text, **detail)
+                except Exception as e:
+                    background_failed(e)
+                return res
+            gate = system_gate()
+            if gate is False:
+                return res
             if win:
                 bring_to_front(win["hwnd"])
             send_text(text)
-            res.update(executed=True, text=text)
+            res.update(executed=True, dispatched=True, text=text)
             return res
         if a == "key":
             key = act.get("key")
             if not isinstance(key, str) or not key.strip():
                 res["error"] = "key needs a key name"
                 return res
+            repeat = _repeat_count(act)
+            if input_mode == "background":
+                if not win:
+                    res.update(error="UNSUPPORTED: 后台按键需要具体窗口，不能用于整个桌面")
+                    return res
+                try:
+                    detail = None
+                    for i in range(repeat):
+                        detail = BI.key_combo(int(win["hwnd"]), key)
+                        if i + 1 < repeat:
+                            time.sleep(0.015)
+                    res.update(executed=True, dispatched=True, key=key,
+                               repeat=repeat, **detail)
+                except Exception as e:
+                    background_failed(e)
+                return res
+            gate = system_gate()
+            if gate is False:
+                return res
             if win:
                 bring_to_front(win["hwnd"])
-            send_key_combo(key)
-            res.update(executed=True, key=key)
+            for i in range(repeat):
+                send_key_combo(key)
+                if i + 1 < repeat:
+                    time.sleep(0.015)
+            res.update(executed=True, dispatched=True, key=key, repeat=repeat)
             return res
         if a == "scroll":
             p = to_phys(act.get("x"), act.get("y")) if (act.get("x") is not None and act.get("y") is not None) else None
@@ -624,20 +741,37 @@ def execute_action(act, win, frame_w, frame_h, rect=None, fixed_rect=False, coor
             dy = _as_int(act.get("dy"))
             if dy is None:
                 dy = 3
+            if input_mode == "background":
+                if not win:
+                    res.update(error="UNSUPPORTED: 后台滚轮需要具体窗口，不能用于整个桌面")
+                    return res
+                try:
+                    detail = BI.background_scroll(int(win["hwnd"]), int(p[0]), int(p[1]), dy)
+                    res.update(executed=True, dispatched=True,
+                               target={"x": p[0], "y": p[1]}, **detail)
+                except Exception as e:
+                    background_failed(e)
+                return res
+            gate = system_gate()
+            if gate is False:
+                return res
             if win:
                 bring_to_front(win["hwnd"])
             user32.SetCursorPos(int(p[0]), int(p[1]))
-            time.sleep(0.03)
+            time.sleep(0.02)
             # dy > 0 means scroll down
             notches = max(1, min(30, abs(dy)))
             for _ in range(notches):
                 _send_inputs([_mouse_input(MOUSEEVENTF_WHEEL, -120 if dy > 0 else 120)])
-                time.sleep(0.02)
-            res.update(executed=True, target={"x": p[0], "y": p[1]}, dy=dy)
+                # 20ms per notch made a dy=300 scroll take 600ms on its own.
+                # Keep a small pacing gap so Chrome does not coalesce/drop the
+                # events, without making every scroll step slower than 1s.
+                time.sleep(0.01)
+            res.update(executed=True, dispatched=True, target={"x": p[0], "y": p[1]}, dy=dy)
             return res
         if a == "wait":
-            time.sleep(0.5)
-            res.update(executed=True, waited_ms=500)
+            time.sleep(0.25)
+            res.update(executed=True, waited_ms=250)
             return res
         if a == "done":
             res.update(executed=True, done=True, summary=act.get("summary", ""))
@@ -922,7 +1056,7 @@ def _public_win(w):
 # ---------------------------------------------------------------------------
 # HTTP service
 # ---------------------------------------------------------------------------
-def make_handler(engine, live=None):
+def make_handler(engine, live=None, session=None):
     class H(BaseHTTPRequestHandler):
         server_version = "MiniCodeCU/1.0"
 
@@ -995,6 +1129,35 @@ def make_handler(engine, live=None):
                 if path == "/shot":
                     cap = engine.shot()
                     self._send(200, {"ok": True, **cap})
+                    return
+                if session is not None and path == "/live/session/state":
+                    self._send(200, session.state())
+                    return
+                if session is not None and path == "/live/session/frame":
+                    snap = session.snapshot()
+                    if not snap or not snap.get("jpeg"):
+                        self._send(404, {"ok": False, "error": "no session frame"})
+                        return
+                    jpg = snap["jpeg"]
+                    snap_ts, snap_seq = snap["ts"], snap["seq"]
+                    rect = snap.get("rect") or []
+                    frm = snap.get("frame") or [0, 0]
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(len(jpg)))
+                    self.send_header("Cache-Control", "no-store")
+                    # The original MiniCode session's omni_look/omni_act tools
+                    # need the geometry belonging to these exact JPEG bytes.
+                    self.send_header("X-Omni-Snapshot-Ts", format(float(snap_ts), ".17g"))
+                    self.send_header("X-Omni-Snapshot-Seq", str(int(snap_seq)))
+                    self.send_header("X-Omni-Frame-Width", str(int(frm[0] or 0)))
+                    self.send_header("X-Omni-Frame-Height", str(int(frm[1] or 0)))
+                    self.send_header("X-Omni-Window-Rect", ",".join(str(int(v)) for v in rect))
+                    self.send_header("X-Omni-Window-Hwnd", str(int(snap.get("hwnd") or 0)))
+                    self.send_header("X-Omni-Input-Mode", str(snap.get("input_mode") or ""))
+                    self.send_header("X-Omni-Capture-Backend", str(snap.get("capture_backend") or ""))
+                    self.end_headers()
+                    self.wfile.write(jpg)
                     return
                 if path == "/live/frame":
                     jpg = live.stream.latest_jpeg() if (live and live.stream) else None
@@ -1078,6 +1241,22 @@ def make_handler(engine, live=None):
                     engine.stop()
                     self._send(200, {"ok": True, "stopping": True})
                     return
+                if session is not None and path.startswith("/live/session/"):
+                    if path == "/live/session/start":
+                        out = session.start(body)
+                    elif path == "/live/session/task":
+                        out = session.send_task(str(body.get("instruction") or body.get("text") or ""))
+                    elif path == "/live/session/act":
+                        out = session.act_local(body.get("action"), body.get("snapshot_ts"))
+                    elif path == "/live/session/abort":
+                        out = session.abort()
+                    elif path == "/live/session/stop":
+                        out = session.stop()
+                    else:
+                        out = None
+                    if out is not None:
+                        self._send(200, out)
+                        return
                 if live is not None and path.startswith("/live/"):
                     out = live.handle_post(path, body)
                     if out is not None:
@@ -1098,13 +1277,24 @@ def serve(port=9022, host="127.0.0.1"):
         live = live_mod.LiveService(eng.cfg)
     except Exception as e:  # pragma: no cover
         print("live stream service disabled: %s: %s" % (type(e).__name__, e), flush=True)
-    srv = ThreadingHTTPServer((host, int(port)), make_handler(eng, live))
+    session = None
+    try:
+        import session_live
+        session = session_live.SessionService()
+    except Exception as e:  # pragma: no cover
+        print("session live service disabled: %s: %s" % (type(e).__name__, e), flush=True)
+    srv = ThreadingHTTPServer((host, int(port)), make_handler(eng, live, session))
     print("computer-use engine listening on http://%s:%d" % (host, int(port)), flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if session is not None:
+            try:
+                session.stop()
+            except Exception:
+                pass
         srv.server_close()
 
 

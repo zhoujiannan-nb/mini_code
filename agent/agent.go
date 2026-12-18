@@ -10,11 +10,11 @@ import (
 )
 
 type AgentConfig struct {
-	Name        string
-	Description string
-	Prompt      string
-	Mode        string
-	Permissions PermissionConfig
+	Name            string
+	Description     string
+	Prompt          string
+	Mode            string
+	Permissions     PermissionConfig
 	DenyPluginTools bool
 }
 
@@ -33,29 +33,33 @@ var basePermissions = map[string]interface{}{
 	"todo_write":        "allow",
 	"working_directory": "allow",
 	"web_fetch":         "allow",
-	"subagent":      "allow",
-	"subagent_fork": "allow",
-	"send_message":  "allow",
-	"list_agents":   "allow",
-	"wait_agent":    "allow",
-	"create_goal":   "allow",
-	"get_goal":      "allow",
-	"update_goal":   "allow",
-	"workflow": "allow",
-	"read_file":       "allow",
-	"write_file":      "allow",
-	"edit_file":       "allow",
-	"delete_file":     "allow",
-	"list_dir":        "allow",
-	"search_files":    "allow",
-	"exec":            "allow",
-	"skills":          "allow",
-	"readimg":         "allow",
-	"agent_output":    "allow",
-	"cancel_agent":    "allow",
-	"context_usage":   "allow",
-	"compact_context": "allow",
-	"workers":         "allow",
+	"subagent":          "allow",
+	"subagent_fork":     "allow",
+	"send_message":      "allow",
+	"list_agents":       "allow",
+	"wait_agent":        "allow",
+	"create_goal":       "allow",
+	"get_goal":          "allow",
+	"update_goal":       "allow",
+	"workflow":          "allow",
+	"read_file":         "allow",
+	"write_file":        "allow",
+	"edit_file":         "allow",
+	"delete_file":       "allow",
+	"list_dir":          "allow",
+	"search_files":      "allow",
+	"exec":              "allow",
+	"skills":            "allow",
+	"readimg":           "allow",
+	"agent_output":      "allow",
+	"cancel_agent":      "allow",
+	"context_usage":     "allow",
+	"compact_context":   "allow",
+	"workers":           "allow",
+	"omni_windows":      "allow",
+	"omni_look":         "allow",
+	"omni_act":          "allow",
+	"omni_stop":         "allow",
 }
 
 func mergePermissions(overrides ...map[string]interface{}) PermissionConfig {
@@ -108,7 +112,7 @@ func SuperAgentConfig() *AgentConfig {
 		Mode:            "primary",
 		DenyPluginTools: true,
 		Permissions: mergePermissions(map[string]interface{}{
-			"super_schedule": "allow",
+			"super_schedule":    "allow",
 			"super_workers":     "deny",
 			"super_send":        "deny",
 			"super_ticket":      "deny",
@@ -135,6 +139,10 @@ func SuperAgentConfig() *AgentConfig {
 			"get_goal":          "deny",
 			"update_goal":       "deny",
 			"workflow":          "deny",
+			"omni_windows":      "deny",
+			"omni_look":         "deny",
+			"omni_act":          "deny",
+			"omni_stop":         "deny",
 		}),
 	}
 }

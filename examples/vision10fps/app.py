@@ -24,18 +24,20 @@ import os
 import time
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import vllm_client
 from .encoder import VisionEncoder
 from .runtime import StreamRuntime
+from .session import SessionManager
 
 app = FastAPI(title="qwen3.8-flash-next vision 10fps", version="1.0")
 
 _encoder: VisionEncoder | None = None
 _streams: dict[str, StreamRuntime] = {}
+_session_manager: SessionManager | None = None
 
 
 def get_encoder() -> VisionEncoder:
@@ -43,6 +45,13 @@ def get_encoder() -> VisionEncoder:
     if _encoder is None:
         _encoder = VisionEncoder()
     return _encoder
+
+
+def get_session_manager() -> SessionManager:
+    global _session_manager
+    if _session_manager is None:
+        _session_manager = SessionManager(get_encoder)
+    return _session_manager
 
 
 class StreamCreate(BaseModel):
@@ -93,10 +102,29 @@ def health() -> dict[str, Any]:
         "ok": True,
         "encoder_ready": _encoder is not None,
         "streams": len(_streams),
+        "sessions": len(_session_manager.sessions) if _session_manager is not None else 0,
         "vllm_url": vllm_client.VLLM_URL,
         "model": vllm_client.VLLM_MODEL,
         "time": time.time(),
     }
+
+
+@app.get("/sessions")
+def list_sessions() -> dict[str, Any]:
+    """Summaries of live WebSocket sessions (for diagnostics)."""
+    mgr = get_session_manager()
+    return {"sessions": mgr.states()}
+
+
+@app.websocket("/ws/sessions/{sid}")
+async def ws_session(websocket: WebSocket, sid: str):
+    """Bidirectional frame/control session; see ``session.py`` for protocol."""
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", sid or ""):
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    await get_session_manager().run(websocket, sid)
 
 
 @app.get("/streams")

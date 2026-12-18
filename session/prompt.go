@@ -21,8 +21,8 @@ type PromptBuilder struct {
 	agentConfig *agent.AgentConfig
 	Tools       *tools.ToolRegistry
 	workDir     string
-	goalStore *tools.GoalStore
-	modelName string
+	goalStore   *tools.GoalStore
+	modelName   string
 }
 
 func (pb *PromptBuilder) SetModelName(name string) { pb.modelName = name }
@@ -54,6 +54,11 @@ func (pb *PromptBuilder) registerDefaultTools() {
 	cdTool.SetExecHost(execTool)
 	pb.Tools.Register(cdTool)
 	pb.Tools.Register(tools.NewWebFetchTool())
+	if runtime.GOOS == "windows" {
+		for _, t := range tools.OmniTools() {
+			pb.Tools.Register(t)
+		}
+	}
 }
 
 func (pb *PromptBuilder) EnableJobTools(mgr *SessionManager, sessionID string) {

@@ -30,35 +30,35 @@ type LoopResult struct {
 }
 
 type AgentLoop struct {
-	client          *provider.ModelClient
-	maxTurns        int
-	tools           *tools.ToolRegistry
-	toolDefinitions []provider.ToolSchema
-	compactor       *ContextCompactor
-	compactionOn    bool
-	argAgingOn bool
-	compactionTurn bool
-	compactionBlocked bool
-	manualCompaction bool
-	compactOnly bool
+	client               *provider.ModelClient
+	maxTurns             int
+	tools                *tools.ToolRegistry
+	toolDefinitions      []provider.ToolSchema
+	compactor            *ContextCompactor
+	compactionOn         bool
+	argAgingOn           bool
+	compactionTurn       bool
+	compactionBlocked    bool
+	manualCompaction     bool
+	compactOnly          bool
 	lastCompactionTokens int
 	ctxState             *tools.ContextState
 	onToolCallStart      func(name string, params map[string]interface{})
 	onToolCallEnd        func(name string, params map[string]interface{}, result string)
-	onToolOutput func(name string, chunk string)
-	onToolArgs       func(name string, argsSoFar string)
-	onAssistantReply func(content string, reasoning string)
-	onTurn           func(turn int, messages []provider.Message)
-	onContextUsage   func(tokens int)
-	onUsage          func(promptTokens, cachedTokens, completionTokens int, cacheReported bool, speed float64)
-	eventSink func(typ string, turn int, payload map[string]any)
-	spillDir string
-	spillID  string
-	jobOwner string
-	obs    *tools.Observation
-	obsDir string
-	curTurn int
-	gate    ToolGate
+	onToolOutput         func(name string, chunk string)
+	onToolArgs           func(name string, argsSoFar string)
+	onAssistantReply     func(content string, reasoning string)
+	onTurn               func(turn int, messages []provider.Message)
+	onContextUsage       func(tokens int)
+	onUsage              func(promptTokens, cachedTokens, completionTokens int, cacheReported bool, speed float64)
+	eventSink            func(typ string, turn int, payload map[string]any)
+	spillDir             string
+	spillID              string
+	jobOwner             string
+	obs                  *tools.Observation
+	obsDir               string
+	curTurn              int
+	gate                 ToolGate
 
 	pathMu    sync.Mutex
 	pathLocks map[string]*sync.Mutex
@@ -81,7 +81,7 @@ type AgentLoop struct {
 
 	workerNotice func([]provider.Message) provider.Message
 
-	calib *tokenCalibrator
+	calib     *tokenCalibrator
 	estBefore int
 }
 
@@ -874,6 +874,11 @@ func (l *AgentLoop) handleToolCalls(ctx context.Context, messages []provider.Mes
 			})
 		}
 	}
+	// Omni puts its latest screenshot into every action result.  Keeping all of
+	// those screenshots at full size dominates the prompt for a long GUI task,
+	// but dropping them removes exactly the visual history needed for planning.
+	// Keep them as progressively smaller previews instead.
+	ageOmniImages(messages)
 	return messages
 }
 
@@ -884,6 +889,25 @@ func toolCallSignature(tc provider.ToolCall) string {
 		if json.Unmarshal([]byte(args), &v) == nil {
 			if b, err := json.Marshal(v); err == nil {
 				args = string(b)
+			}
+		}
+	}
+	// omni_act's snapshot_token changes after every frame/action.  It addresses
+	// the *current* screenshot, not a different gesture: the same Up key on a
+	// new screenshot is still the same repeated action.  Normalize this
+	// volatile field for loop detection, or every retry looks new forever and
+	// the repeated/alternating-action guards never fire.
+	if tc.Function.Name == "omni_act" {
+		var v interface{}
+		if json.Unmarshal([]byte(tc.Function.Arguments), &v) == nil {
+			if obj, ok := v.(map[string]interface{}); ok {
+				delete(obj, "snapshot_token")
+				// A scratch note/bookkeeping field must not let the model
+				// evade the guard while physically repeating the same action.
+				delete(obj, "note")
+				if b, err := json.Marshal(obj); err == nil {
+					args = string(b)
+				}
 			}
 		}
 	}

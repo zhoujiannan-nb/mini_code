@@ -61,6 +61,19 @@ func fakeEngine(t *testing.T) (*httptest.Server, *map[string]interface{}, *strin
 		case "/live/frame":
 			w.Header().Set("Content-Type", "image/jpeg")
 			w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+		case "/live/session/state":
+			fmt.Fprint(w, `{"ok":true,"active":true,"session_id":"test-session","link":{"connected":true},"stream":{"ready":true,"fps":9.9,"window":{"title":"整个桌面"},"frame":[1000,600],"captured":10,"pushed":9},"remote":{"task":{"id":1,"active":false,"busy":false},"stream":{"keyframe":{"encoded":3}},"latest":null,"stats":{},"steps":[],"events":[]},"local_events":[],"last_error":""}`)
+		case "/live/session/start":
+			fmt.Fprint(w, `{"ok":true,"session_id":"test-session","link":true}`)
+		case "/live/session/task":
+			fmt.Fprint(w, `{"ok":true,"sent":true}`)
+		case "/live/session/abort":
+			fmt.Fprint(w, `{"ok":true,"aborting":true}`)
+		case "/live/session/stop":
+			fmt.Fprint(w, `{"ok":true,"stopped":true}`)
+		case "/live/session/frame":
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
 		default:
 			http.NotFound(w, r)
 		}
@@ -288,15 +301,20 @@ func TestOmniPageHasNoCamera(t *testing.T) {
 			t.Errorf("/omni page still mentions camera (%q)", forbidden)
 		}
 	}
-	// live video-stream agent console essentials
+	// session screen-control agent console essentials
 	for _, want := range []string{
-		"实时视频流", "/api/omni/live/state", "/api/omni/live/events",
-		"/api/omni/live/frame", "/api/omni/live/start", "/api/omni/live/task",
-		"/api/omni/live/stop", "/api/omni/live/abort", "/api/omni/live/browser",
-		"/api/omni/processes", "等待信号", "16 tokens", "坐标参考网格", "SendInput",
+		"屏幕控制会话", "/api/omni/session/state", "/api/omni/session/frame",
+		"/api/omni/session/start", "/api/omni/session/task",
+		"/api/omni/session/abort", "/api/omni/session/stop",
+		"/api/omni/windows", "整个桌面", "历史", "低清", "发送指令",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("/omni page missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"等待信号", "16 tokens"} {
+		if strings.Contains(html, forbidden) {
+			t.Errorf("/omni page still mentions removed fake waiting cache (%q)", forbidden)
 		}
 	}
 }
@@ -415,5 +433,57 @@ func TestOmniLiveFrameAndProcesses(t *testing.T) {
 	procs, _ := out["processes"].([]interface{})
 	if len(procs) != 2 {
 		t.Errorf("processes = %+v", out["processes"])
+	}
+}
+
+func TestOmniSessionProxy(t *testing.T) {
+	eng, last, lastPath := fakeEngine(t)
+	withEngine(t, eng.URL)
+	be := newTestBackend(t)
+	api := httptest.NewServer(NewServer(be))
+	defer api.Close()
+
+	resp, err := http.Get(api.URL + "/api/omni/session/state")
+	if err != nil {
+		t.Fatalf("GET session state: %v", err)
+	}
+	var state map[string]interface{}
+	_ = json.NewDecoder(resp.Body).Decode(&state)
+	resp.Body.Close()
+	if *lastPath != "GET /live/session/state" || state["active"] != true {
+		t.Fatalf("session state proxy: %s %+v", *lastPath, state)
+	}
+
+	post := func(path, body string) map[string]interface{} {
+		r, err := http.Post(api.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer r.Body.Close()
+		var out map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		return out
+	}
+	if out := post("/api/omni/session/start", `{"hwnd":222}`); out["ok"] != true || (*last)["hwnd"] != float64(222) || *lastPath != "POST /live/session/start" {
+		t.Errorf("session start: %s %+v", *lastPath, out)
+	}
+	if out := post("/api/omni/session/task", `{"instruction":"帮我打开网页"}`); out["ok"] != true || (*last)["instruction"] != "帮我打开网页" || *lastPath != "POST /live/session/task" {
+		t.Errorf("session task: %s %+v", *lastPath, out)
+	}
+	if out := post("/api/omni/session/abort", `{}`); out["ok"] != true || out["aborting"] != true || *lastPath != "POST /live/session/abort" {
+		t.Errorf("session abort: %s %+v", *lastPath, out)
+	}
+	if out := post("/api/omni/session/stop", `{}`); out["ok"] != true || out["stopped"] != true || *lastPath != "POST /live/session/stop" {
+		t.Errorf("session stop: %s %+v", *lastPath, out)
+	}
+
+	fr, err := http.Get(api.URL + "/api/omni/session/frame")
+	if err != nil {
+		t.Fatalf("GET session frame: %v", err)
+	}
+	defer fr.Body.Close()
+	body, _ := io.ReadAll(fr.Body)
+	if fr.StatusCode != 200 || fr.Header.Get("Content-Type") != "image/jpeg" || len(body) != 4 {
+		t.Errorf("session frame: status=%d ct=%q len=%d", fr.StatusCode, fr.Header.Get("Content-Type"), len(body))
 	}
 }

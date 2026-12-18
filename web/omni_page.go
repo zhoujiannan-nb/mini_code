@@ -1,276 +1,390 @@
 package web
 
-// omniPageHTML is the single-page UI for the live video-stream computer-use
-// agent served at GET /omni.  It is deliberately dependency-free (vanilla JS)
-// and talks only to the /api/omni/* and /api/omni/live/* JSON endpoints.
+// omniPageHTML is the single-page UI for the Omni screen-control agent served
+// at GET /omni. It is dependency-free (vanilla JS) and talks to the local
+// engine through /api/omni/session/*.
 //
-// Layout:
-//   * left  : the always-on video stream (grid-labelled reference frame)
-//             + open-browser / start-stream / stop controls
-//   * right : instruction box (the ONLY thing that triggers the model),
-//             waiting heartbeat (16-token group cache eviction), step list
-//   * bottom: event stream (task / actions / waiting pulses) + process list
+// One session chooses either a window or the whole virtual desktop. Frames are
+// streamed to the gpu8 sidecar over a WebSocket; the model is called only for
+// a text instruction. The page polls the engine for state, shows the local
+// capture view, the sidecar's latest keyframe/gating data, short action
+// history and events. It deliberately does not expose the old fake "waiting
+// heartbeat" cache sweep.
 const omniPageHTML = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
-<title>MiniCode Omni · 实时视频流 Agent</title>
+<title>MiniCode Omni · 屏幕控制会话</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 :root{--bg:#0f1218;--card:#161b24;--line:#232a36;--txt:#e6e9ef;--mut:#8b98ad;--acc:#2a5cff}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
-header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line)}
+header{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line)}
 h1{font-size:15px;margin:0 10px 0 0;font-weight:600}
 .badge{font-size:12px;padding:2px 8px;border-radius:99px;background:#1e2531;color:var(--mut);border:1px solid var(--line)}
 .badge.ok{color:#7ee787;border-color:#2ea043}
 .badge.bad{color:#ff7b72;border-color:#f85149}
 .badge.run{color:#ffb86b;border-color:#d29922}
-.wrap{display:grid;grid-template-columns:minmax(360px,1.3fr) minmax(320px,1fr);gap:12px;padding:12px}
+.wrap{display:grid;grid-template-columns:minmax(380px,1.4fr) minmax(340px,1fr);gap:12px;padding:12px}
 @media(max-width:1000px){.wrap{grid-template-columns:1fr}}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
-.card h2{font-size:13px;margin:0 0 8px;color:#9fb0c8;font-weight:500}
-#shot{width:100%;border-radius:8px;background:#000;aspect-ratio:9/14;max-height:72vh;object-fit:contain;display:block;border:1px solid var(--line)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px;min-width:0}
+.card.wide{grid-column:1/-1}
+.card h2{font-size:13px;margin:12px 0 7px;color:#9fb0c8;font-weight:500}
+.card h2:first-child{margin-top:0}
+#shot{width:100%;border-radius:8px;background:#05070b;max-height:72vh;object-fit:contain;display:none;border:1px solid var(--line)}
+.screen{position:relative;min-height:180px;display:flex;align-items:center;justify-content:center}
+#placeholder{color:var(--mut);font-size:13px;text-align:center;padding:30px 10px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
 button{background:var(--acc);color:#fff;border:0;border-radius:6px;padding:7px 12px;font-size:13px;cursor:pointer}
 button.ghost{background:#1e2531;border:1px solid #2f3a4c}
 button.danger{background:#b62324}
-button:disabled{opacity:.45;cursor:not-allowed}
-input,select{background:#1e2531;color:var(--txt);border:1px solid #2f3a4c;border-radius:6px;padding:6px 9px;font-size:13px}
-input[type=number]{width:76px}
+button:disabled{opacity:.4;cursor:not-allowed}
+input,select,textarea{background:#1e2531;color:var(--txt);border:1px solid #2f3a4c;border-radius:6px;padding:7px 9px;font-size:13px;font-family:inherit}
+textarea{width:100%;resize:vertical;min-height:62px}
 .muted{color:var(--mut);font-size:12px}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px;flex:1;min-width:220px}
 .kv span:nth-child(odd){color:var(--mut)}
-#steps{max-height:240px;overflow:auto;font-size:12px}
-#steps .st{border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin:4px 0;background:#121821}
-#steps .st b{color:#ffb86b}
-#log{max-height:220px;overflow:auto;font-size:12px;line-height:1.55}
+#notice{min-height:20px;margin:5px 0;font-size:12px;white-space:pre-wrap}
+.errtext{color:#ff7b72}
+.steps{max-height:320px;overflow:auto;font-size:12px}
+.steps .st{border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin:4px 0;background:#121821}
+.steps .st b{color:#ffb86b}
+#log{max-height:260px;overflow:auto;font-size:12px;line-height:1.55}
 #log .e{border-left:3px solid #3d6bff;padding:3px 8px;margin:4px 0;background:#1a2130;border-radius:0 5px 5px 0;white-space:pre-wrap}
-#log .e.wait{border-left-color:#2ea043;color:#7ee787}
 #log .e.task{border-left-color:#ff7a45}
-#log .e.err{border-left-color:#f85149}
-#procs{max-height:180px;overflow:auto;font-size:12px}
-#procs .p{display:flex;gap:8px;padding:2px 4px;border-bottom:1px solid var(--line)}
-#procs .p .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pulse{display:inline-block;width:8px;height:8px;border-radius:99px;background:#2ea043;margin-right:6px;animation:pl 1.4s infinite}
-@keyframes pl{0%{opacity:.25}50%{opacity:1}100%{opacity:.25}}
+#log .e.error{border-left-color:#f85149;color:#ffb4ae}
+#log .e.stale{border-left-color:#d29922;color:#ffd38a}
+#log .e.done{border-left-color:#2ea043;color:#7ee787}
 .warn{color:#ffb86b;font-size:12px}
 </style></head><body>
 <header>
- <h1>MiniCode Omni · 实时视频流 Agent</h1>
- <span class="badge" id="svc">检测服务…</span>
- <span class="badge" id="eng">引擎…</span>
- <span class="badge" id="model"></span>
- <span class="badge" id="stt">空闲</span>
- <span class="badge" id="pulse" style="color:#7ee787"><span class="pulse"></span>等待信号</span>
+ <h1>MiniCode Omni · 屏幕控制会话</h1>
+ <span class="badge" id="engine">引擎检测中</span>
+ <span class="badge" id="link">未连接</span>
+ <span class="badge" id="task">空闲</span>
+ <span class="badge" id="view">无画面</span>
  <a href="/" style="color:#9fb0c8;font-size:12px;margin-left:auto">← 回到 MiniCode 主界面</a>
 </header>
-<div class="wrap">
- <div class="card">
-  <h2>① 实时视频流（10fps 抓窗 → gpu8 视觉得分；画面已叠坐标参考网格）</h2>
+<main class="wrap">
+ <section class="card">
+  <h2>① 选择可控制的目标</h2>
   <div class="row">
-   <button class="ghost" id="btnBrowser" onclick="openBrowser()">打开我的 Chrome（可见）</button>
-   <input id="url" value="https://www.zhihu.com/" style="flex:1;min-width:180px" placeholder="要打开的网址">
+   <select id="target" onchange="targetChanged()" style="flex:1;min-width:260px"></select>
+   <button class="ghost" id="btnWin" onclick="loadWindows()">刷新窗口</button>
   </div>
   <div class="row">
-   <button id="btnStart" onclick="startStream()">启动视频流</button>
-   <button class="danger" id="btnStop" onclick="stopStream()" disabled>停止视频流</button>
-   <span class="muted" id="targetNote">未接管窗口</span>
+   <button id="btnStart" onclick="startSession()">开始会话</button>
+   <button class="danger" id="btnStop" onclick="stopSession()" disabled>结束会话</button>
+   <span class="muted" id="targetNote">未开始</span>
   </div>
-  <img id="shot" alt="live frame">
-  <div class="row">
-   <div class="kv" id="streamKv" style="flex:1"></div>
+  <div class="row" id="browserRow" style="display:none">
+   <input id="browserUrl" type="text" style="flex:1;min-width:320px"
+    placeholder="隔离浏览器启动网址，例如 https://lichess.org/（留空沿用当前页面）">
   </div>
-  <div class="row">
-   <span class="warn">⚠ 真实执行会用 SendInput 移动鼠标/键盘点击被接管窗口；测试请用副屏，不要碰主屏正在用的应用。</span>
+  <div class="row" id="inputPolicyRow" style="display:none">
+   <label class="muted" style="display:flex;gap:6px;align-items:center">
+    <input id="allowSystemInput" type="checkbox">
+    允许窗口目标使用系统鼠标键盘
+   </label>
+   <span class="muted" id="inputPolicyHint">默认关闭：只用后台窗口消息，不移动系统指针、不抢前台。</span>
   </div>
- </div>
+  <div class="screen">
+   <img id="shot" alt="最新实时画面">
+    <div id="placeholder">选择窗口、“整个桌面”或“隔离浏览器”，然后点击“开始会话”。</div>
+  </div>
+  <div class="row"><div class="kv" id="streamKv"></div></div>
+  <p class="warn">窗口目标默认走后台窗口消息：只向所选窗口投递点击/拖动/键入/按键，不移动系统指针，也不抢前台；UWP、WPF、WinUI 等可能不响应这种输入。勾选“允许窗口目标使用系统鼠标键盘”才会短暂使用真实指针/键盘：目标须在前台，且会先等待你 0.5 秒无键鼠输入（最多等 1 秒；仍在操作则拒绝本次动作）。整个桌面没有窗口消息路径，始终按系统输入并带同样的让路检查。“隔离浏览器”用 CDP 页面级输入，不受此开关影响；窗口最小化不会自动恢复，抓帧需要窗口保持可见（可以不在前台）。</p>
+ </section>
 
- <div class="card">
-  <h2>② 指令（只有收到文本指令才会调用模型去行动）</h2>
+ <section class="card">
+  <h2>② 一句话指令</h2>
+  <textarea id="goal" rows="3" placeholder="例如：帮我打开 XX 网页 / 玩下扫雷 / 操作 XX 软件"></textarea>
   <div class="row">
-   <input id="goal" placeholder="一句话指令，如：打开知乎刷一下，点赞2个并评论 / 点一下页面上的 XX" style="flex:1;min-width:200px">
-   <button id="btnTask" onclick="runTask()">发送指令</button>
-   <button class="danger" id="btnAbort" onclick="abortTask()">中止</button>
+   <button id="btnTask" onclick="sendTask()">发送指令</button>
+   <button class="danger" id="btnAbort" onclick="abortTask()" disabled>中止任务</button>
   </div>
-  <h2 style="margin-top:10px">等待信号 / 等待缓存</h2>
-  <div class="kv" id="waitKv"></div>
-  <h2 style="margin-top:10px">步骤记录</h2>
-  <div id="steps" class="muted">暂无</div>
-  <h2 style="margin-top:10px">读取进程（Top 内存）</h2>
-  <div id="procs" class="muted">点击刷新…</div>
-  <div class="row"><button class="ghost" onclick="loadProcs()">刷新进程</button></div>
- </div>
+  <div id="notice" class="muted"></div>
+  <p class="muted">空闲时只抓帧、不调用模型。每步只看最新关键帧、少量历史低清帧和当前指令；新指令会替换旧任务。</p>
+  <h2>运行数据</h2>
+  <div class="kv" id="statsKv"></div>
+  <h2>最近动作</h2>
+  <div id="steps" class="steps muted">暂无</div>
+ </section>
 
- <div class="card" style="grid-column:1/-1">
-  <h2>事件流（等待信号每 2s 一次，每次只保留最新一组 16 tokens 等待缓存）</h2>
-  <div id="log"><div class="muted">等待开始…</div></div>
- </div>
-</div>
+ <section class="card wide">
+  <h2>事件（sidecar 会话）</h2>
+  <div id="log" class="muted">等待开始…</div>
+ </section>
+</main>
 <script>
-const $=id=>document.getElementById(id);
-let lastSeq=0, live=false, timerShot=null, timerState=null, stepsSeen=0, lastFrameAt=0;
-let lastWaiting=null;
+const $ = function(id){ return document.getElementById(id); };
+let st = null;
+let frameUrl = '';
+let frameBusy = false;
+let starting = false;
+let lastLogSig = '';
+let lastNotice = '';
 
-function log(kind,text){
-  const box=$('log'); if(box.firstChild && box.firstChild.classList && box.firstChild.classList.contains('muted')) box.innerHTML='';
-  const d=document.createElement('div'); d.className='e '+(kind||'');
-  const t=new Date().toLocaleTimeString('zh-CN',{hour12:false});
-  d.textContent='['+t+'] '+text; box.prepend(d);
-  while(box.children.length>120) box.lastChild.remove();
+async function jget(path){
+ const r = await fetch(path, {cache:'no-store'});
+ return await r.json().catch(function(){ return {ok:false, error:'invalid json'}; });
 }
-async function jget(path){ const r=await fetch(path); return await r.json().catch(()=>({ok:false,error:'invalid json'})); }
 async function jpost(path, body){
-  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
-  const j=await r.json().catch(()=>({ok:false,error:'invalid json'}));
-  if(!r.ok && j && !j.error) j.error='HTTP '+r.status;
-  return j;
+ const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body||{})});
+ const j = await r.json().catch(function(){ return {ok:false, error:'invalid json'}; });
+ if(!r.ok && j && !j.error) j.error = 'HTTP ' + r.status;
+ return j;
 }
-function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function esc(s){
+ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+ });
+}
+function badge(id, text, cls){
+ const e = $(id); e.textContent = text; e.className = 'badge' + (cls ? ' ' + cls : '');
+}
+function kvRows(pairs){
+ return pairs.map(function(p){ return '<span>' + esc(p[0]) + '</span><span>' + esc(p[1]) + '</span>'; }).join('');
+}
+function notice(text, isErr){
+ text = text || '';
+ if(text === lastNotice && text) return;
+ lastNotice = text;
+ const e = $('notice');
+ e.textContent = text;
+ e.className = 'muted' + (isErr ? ' errtext' : '');
+}
+function tsText(ts){
+ if(!ts) return '-';
+ try{ return new Date(ts*1000).toLocaleTimeString('zh-CN',{hour12:false}); }catch(e){ return String(ts); }
+}
+function actionText(a){
+ a = a || {};
+ const n = a.action || '?';
+ if(n === 'click' || n === 'double_click' || n === 'right_click') return n + ' @ (' + a.x + ',' + a.y + ')';
+ if(n === 'drag') return 'drag (' + a.x + ',' + a.y + ') → (' + a.x2 + ',' + a.y2 + ')';
+ if(n === 'type') return 'type ' + JSON.stringify(String(a.text||'').slice(0,60));
+ if(n === 'key') return 'key ' + String(a.key||'');
+ if(n === 'scroll') return 'scroll @ (' + a.x + ',' + a.y + ') dy=' + a.dy;
+ if(n === 'wait') return 'wait';
+ if(n === 'done') return 'done: ' + String(a.summary||'');
+ return n;
+}
 
 async function refreshStatus(){
-  try{
-    const s=await jget('/api/omni/status');
-    const e=$('eng');
-    if(s.engine){ e.className='badge ok'; e.textContent='引擎在线'+(s.engine_pid?(' · PID '+s.engine_pid):''); }
-    else { e.className='badge bad'; e.textContent='引擎不可达'; }
-    const el=$('svc');
-    if(s.reachable){ el.className='badge ok'; el.textContent='视觉服务在线'; }
-    else { el.className='badge bad'; el.textContent='视觉服务不可达'; }
-    $('model').textContent='模型: '+s.model;
-  }catch(e){ $('svc').className='badge bad'; $('svc').textContent='状态查询失败'; }
+ try{
+  const s = await jget('/api/omni/status');
+  if(s.engine) badge('engine', '引擎在线' + (s.engine_pid ? ' · PID ' + s.engine_pid : ''), 'ok');
+  else badge('engine', '引擎不可达', 'bad');
+ }catch(e){ badge('engine', '状态查询失败', 'bad'); }
 }
 
-function renderWaiting(w){
-  if(!w) return;
-  lastWaiting=w;
-  const last=w.last||{};
-  const cache=last.cache||{};
-  $('waitKv').innerHTML=[
-    ['等待脉冲', w.active?('每 '+w.interval_s+'s 一次'):'未启动'],
-    ['已发出脉冲', w.ticks],
-    ['等待缓存分组', '每组 '+w.group_size+' tokens（丢弃上一组）'],
-    ['当前保留', (w.kept_tokens||0)+' tokens'],
-    ['已丢弃', (w.dropped_groups||0)+' 组 / '+(w.dropped_tokens||0)+' tokens'],
-    ['最近信号', last.signal? (last.signal+' · '+last.reason+' · seq '+last.seq) : '-'],
-    ['最近时间', last.ts? new Date(last.ts*1000).toLocaleTimeString('zh-CN',{hour12:false}) : '-'],
-  ].map(([a,b])=>'<span>'+a+'</span><span>'+esc(b)+'</span>').join('');
+async function loadWindows(){
+ try{
+  const j = await jget('/api/omni/windows');
+  const sel = $('target');
+  const prev = sel.value;
+  if(!j.ok){ notice('读取窗口失败: ' + (j.error||''), true); return; }
+  sel.innerHTML = '';
+  const all = document.createElement('option');
+  all.value = 'screen'; all.textContent = '整个桌面（所有屏幕，可跨应用操作）';
+  sel.appendChild(all);
+  const iso = document.createElement('option');
+  iso.value = 'browser'; iso.textContent = '隔离浏览器（虚拟鼠标/键盘，不抢真实鼠标）';
+  sel.appendChild(iso);
+  for(const w of (j.windows||[])){
+   const o = document.createElement('option');
+   o.value = String(w.hwnd);
+   o.textContent = (w.title||'(无标题)') + ' · ' + (w.proc||'?') + ' · ' + w.w + '×' + w.h;
+   sel.appendChild(o);
+  }
+  if(prev && Array.from(sel.options).some(function(o){return o.value===prev;})) sel.value = prev;
+  targetChanged();
+ }catch(e){ notice('读取窗口失败: ' + e, true); }
+}
+
+function targetChanged(){
+ const v = $('target').value;
+ $('browserRow').style.display = (v === 'browser') ? 'flex' : 'none';
+ $('inputPolicyRow').style.display = (v !== 'browser' && v !== 'screen') ? 'flex' : 'none';
+ if(v === 'screen') $('inputPolicyHint').textContent = '整个桌面没有窗口消息路径：会使用系统输入，并先等待你停止操作。';
+ else $('inputPolicyHint').textContent = '默认关闭：只用后台窗口消息，不移动系统指针、不抢前台。';
+}
+
+async function startSession(){
+ if(starting) return;
+ const v = $('target').value;
+  let body;
+  if(v === 'screen') body = {screen:true};
+  else if(v === 'browser') body = {browser:true, browser_url:($('browserUrl').value||'').trim()};
+  else body = {hwnd:Number(v), allow_system_input: !!($('allowSystemInput').checked)};
+  starting = true; notice(v === 'browser' ? '正在打开/连接隔离浏览器 → gpu8 sidecar…' : '正在建立本地画面 → gpu8 sidecar 的长连接…', false);
+ try{
+  const j = await jpost('/api/omni/session/start', body);
+  if(!j.ok){ notice('开始会话失败: ' + (j.error||''), true); return; }
+  lastLogSig = '';
+  notice('会话已创建，等待 sidecar 状态…', false);
+  setTimeout(pollState, 120);
+ }catch(e){ notice('开始会话失败: ' + e, true); }
+ finally{ starting = false; pollState(); }
+}
+async function stopSession(){
+ if(starting) return;
+ const j = await jpost('/api/omni/session/stop', {});
+ if(!j.ok) notice('结束会话失败: ' + (j.error||''), true);
+ else notice('会话已结束。', false);
+ pollState();
+}
+async function sendTask(){
+ const text = $('goal').value.trim();
+ if(!text){ notice('请输入一句话指令。', true); return; }
+ if(!st || !st.active){ notice('请先选择目标并开始会话。', true); return; }
+ const j = await jpost('/api/omni/session/task', {instruction:text});
+ if(!j.ok){ notice('发送指令失败: ' + (j.error||''), true); return; }
+ notice('已发送指令: ' + text, false);
+ $('goal').value = '';
+}
+async function abortTask(){
+ const j = await jpost('/api/omni/session/abort', {});
+ if(!j.ok) notice('中止失败: ' + (j.error||''), true);
+ else notice('已请求中止当前任务。', false);
+}
+
+function renderSteps(remote){
+ const box = $('steps');
+ const steps = remote.steps || [];
+ if(!steps.length){ box.className = 'steps muted'; box.textContent = '暂无'; return; }
+ box.className = 'steps';
+ const parts = [];
+ for(let i=steps.length-1;i>=0;i--){
+  const s = steps[i], a = s.action || {};
+  let line = '<div class="st"><b>#' + esc(s.step) + '</b> ' + esc(actionText(a));
+  line += '<br><span class="muted">模型 ' + esc(s.latency_s != null ? s.latency_s + 's' : '-')
+        + ' · ' + esc(s.window_tokens != null ? s.window_tokens + ' tokens' : '-')
+        + ' · 历史 ' + esc(s.history_frames != null ? s.history_frames + ' 帧' : '-') + '</span>';
+  if(a.action === 'done') line += '<br><span class="muted">' + esc(a.summary||'') + '</span>';
+  else if(s.executed === true) line += '<br><span style="color:#7ee787">✓ 已执行</span>';
+  else if(s.executed === false) line += '<br><span class="errtext">✗ ' + esc(s.error||'未执行') + '</span>';
+  line += '</div>';
+  parts.push(line);
+ }
+ box.innerHTML = parts.join('');
+}
+function renderEvents(s){
+ const remote = s.remote || {};
+ const evs = (remote.events || []).slice().sort(function(a,b){return (a.ts||0)-(b.ts||0);});
+ if(!evs.length && !s.last_error){
+  if(lastLogSig !== ''){ $('log').innerHTML = '<div class="muted">等待事件…</div>'; lastLogSig = ''; }
+  return;
+ }
+ const sig = JSON.stringify(evs) + '|' + (s.last_error||'');
+ if(sig === lastLogSig) return;
+ lastLogSig = sig;
+ const parts = [];
+ for(const e of evs){
+  let k = e.kind || '';
+  let cls = (k === 'task') ? 'task' : (k === 'error' || k === 'stopped') ? 'error'
+          : (k === 'stale') ? 'stale' : (k === 'done') ? 'done' : '';
+  parts.push('<div class="e ' + cls + '">[' + esc(tsText(e.ts)) + '] ' + esc(e.text||'') + '</div>');
+ }
+ if(s.last_error) parts.push('<div class="e error">[' + esc(new Date().toLocaleTimeString('zh-CN',{hour12:false})) + '] ' + esc(s.last_error) + '</div>');
+ $('log').innerHTML = parts.join('');
+}
+function renderState(s){
+ const active = !!s.active;
+ const remote = s.remote || {};
+ const task = remote.task || {};
+ const link = s.link || {};
+ const stream = s.stream || {};
+ const ready = !!(stream.ready && active);
+
+ badge('link', active ? (link.connected ? 'WebSocket 已连接' : 'WebSocket 已断开') : '未连接',
+       active ? (link.connected ? 'ok' : 'bad') : '');
+ if(task.active) badge('task', task.busy ? 'Agent 运行中' : '任务进行中', 'run');
+ else badge('task', '空闲', active ? 'ok' : '');
+ if(ready) badge('view', '实时画面', 'ok');
+ else if(active) badge('view', '等待首帧', 'run');
+ else badge('view', '无画面', '');
+
+ $('btnStart').disabled = starting || active;
+ $('btnStop').disabled = starting || !active;
+ $('btnAbort').disabled = starting || !active || !task.active;
+ $('btnTask').disabled = starting || !active || !link.connected;
+ if(active && stream.window){
+  if(stream.kind === 'browser'){
+   const b = stream.browser || {};
+   $('targetNote').textContent = (stream.window.title || '隔离浏览器')
+    + (b.url ? ' · ' + b.url : '') + (b.headless ? ' · 无头（测试）' : ' · 虚拟输入');
+  } else {
+   const modeText = stream.input_mode === 'background' ? ' · 后台窗口消息' :
+    (stream.input_mode === 'system_gated' ? ' · 系统输入（用户让路）' : '');
+   $('targetNote').textContent = '目标: ' + (stream.window.title || '') + (stream.screen ? ' · 整个桌面' : '') + modeText;
+  }
+ } else if(active){
+  $('targetNote').textContent = '会话 ' + (s.session_id||'');
+ } else { $('targetNote').textContent = '未开始'; }
+
+ const kf = (remote.stream && remote.stream.keyframe) || {};
+ const latest = remote.latest || {};
+ const stats = remote.stats || {};
+ const localFrame = stream.frame ? stream.frame.join('×') : '-';
+ let pairs = [
+  ['本地采集', active ? (stream.fps||0) + ' fps · ' + (stream.captured||0) + ' 帧 · 推送 ' + (stream.pushed||0) : '未启动'],
+  ['画面', localFrame + ' · ' + (stream.frame_age_s != null ? stream.frame_age_s + 's 前' : '-') + ' · ' + (stream.cap_ms||0) + ' ms/帧' + (stream.capture_backend ? ' · ' + stream.capture_backend : '')],
+  ['侧车门控', active ? ((kf.encoded||0) + ' 编码 / ' + (kf.skipped||0) + ' 跳过 · 环 ' + (kf.stored||0) + ' 帧') : '-'],
+  ['最新关键帧', latest.reason ? (latest.reason + ' · 变化 ' + latest.score + ' · ' + latest.tokens + ' tokens · age ' + (remote.age_s!=null ? remote.age_s+'s' : '-')) : '-'],
+  ['上步上下文', stats.last_history_frames != null ? ('历史 ' + stats.last_history_frames + ' 低清帧/' + stats.last_history_tokens + ' tok · 视觉 ' + (stats.last_multimodal_tokens||0) + ' tok') : '-'],
+  ['模型调用', (stats.prompt_calls||0) + ' 次 · 过期丢弃 ' + (stats.stale_drops||0) + ' · 重复拦截 ' + (stats.repeat_blocks||0) + ' · 上次 ' + (stats.last_latency_s!=null ? stats.last_latency_s+'s' : '-')],
+  ['历史步快照', active ? ('最多 ' + (remote.config && remote.config.history_frames) + ' 张低清步锚点 · 回溯 ' + (remote.config && remote.config.history_span_s) + 's + 任务起点 · 每张 ' + (remote.config && remote.config.history_tokens) + ' tok') : '-']
+ ];
+ if(stream.kind === 'browser'){
+  pairs.unshift(['输入隔离', 'CDP 页面级输入' + (stream.browser && stream.browser.headless ? ' · 当前无头（测试）' : ' · 不移动系统指针')]);
+ } else if(stream.input_mode === 'background'){
+  pairs.splice(2, 0, ['输入隔离', '后台窗口消息 · 不移动系统指针 · 不抢前台']);
+ } else if(stream.input_mode === 'system_gated'){
+  pairs.splice(2, 0, ['输入隔离', stream.screen ? '整个桌面系统输入 · 用户操作时让路' : '系统输入（已显式允许） · 用户操作时让路']);
+ } else {
+  pairs.splice(2, 0, ['输入隔离', '旧系统输入路径']);
+ }
+ $('streamKv').innerHTML = kvRows(pairs);
+ $('statsKv').innerHTML = kvRows(pairs.slice(3));
+ renderSteps(remote);
+ renderEvents(s);
+ if(s.last_error) notice(s.last_error, true);
+ else if(link.error) notice(link.error, true);
+ else if(remote.last_error) notice(remote.last_error, true);
 }
 
 async function pollState(){
-  try{
-    const s=await jget('/api/omni/live/state');
-    if(!s.ok) return;
-    live=!!(s.stream && s.stream.ready);
-    $('btnStop').disabled=!live;
-    $('btnStart').disabled=live;
-    const st=s.stream||{};
-    if(st.window){ $('targetNote').textContent='窗口: '+st.window.title+' ('+st.window.proc+')'; }
-    $('streamKv').innerHTML=[
-      ['视频流', live? '运行中 · '+(st.frame||[]).join('x') : '未启动'],
-      ['采集帧率', (st.fps||0)+' fps'],
-      ['已采集 / 推送', (st.captured||0)+' / '+(st.pushed||0)],
-      ['抓帧耗时', (st.cap_ms||0)+' ms'],
-      ['推帧耗时', (st.push_ms||0)+' ms'],
-      ['坐标网格', st.grid? '已叠加' : '关闭'],
-      ['编码关键帧', st.encode? (st.encode.encoded||0):'-'],
-    ].map(([a,b])=>'<span>'+a+'</span><span>'+esc(b)+'</span>').join('');
-    const ag=s.agent||{};
-    const stt=$('stt');
-    if(ag.running){ stt.className='badge run'; stt.textContent='运行中 · '+(ag.phase||''); }
-    else { stt.className='badge ok'; stt.textContent='空闲 · '+(ag.phase||'待命'); }
-    const steps=ag.steps||[];
-    const box=$('steps');
-    if(steps.length){
-      box.classList.remove('muted');
-      if(steps.length!==stepsSeen){ stepsSeen=steps.length; box.innerHTML=''; }
-      for(let i=steps.length-1;i>=0;i--){
-        const st=steps[i]; const a=st.action||{};
-        const d=document.createElement('div'); d.className='st';
-        d.innerHTML='<b>#'+st.i+'</b> '+(a.action?esc(a.action):'(无动作)')+' · '+esc(st.phase||'')+' · 模型 '+st.ask_ms+'ms · t='+st.t+'s<br><span class="muted">'+esc(st.answer||'')+(st.exec&&st.exec.describe?('<br>→ '+esc(st.exec.describe)+(st.exec.executed?' ✓':' ✗')):'')+'</span>';
-        box.appendChild(d);
-      }
-    } else if(box.classList.contains('muted')){ box.textContent='暂无'; }
-    renderWaiting(s.waiting);
-  }catch(e){}
+ try{
+  const s = await jget('/api/omni/session/state');
+  if(!s.ok) return;
+  st = s;
+  renderState(s);
+ }catch(e){}
 }
 
-async function pollEvents(){
-  try{
-    const j=await jget('/api/omni/live/events?since='+lastSeq);
-    if(!j.ok) return;
-    for(const ev of (j.events||[])){
-      lastSeq=Math.max(lastSeq, ev.seq||0);
-      if(ev.kind==='waiting'){ /* keep the event log readable: skip per-pulse spam */ continue; }
-      log(ev.kind==='task'?'task':'', ev.text||'');
-    }
-  }catch(e){}
-}
-
-function shotLoop(){
-  if(timerShot) return;
-  timerShot=setInterval(async()=>{
-    try{
-      const r=await fetch('/api/omni/live/frame?t='+Date.now());
-      if(r.ok){
-        const b=await r.blob();
-        const u=URL.createObjectURL(b);
-        const old=$('shot').src;
-        $('shot').src=u;
-        if(old && old.startsWith('blob:')) URL.revokeObjectURL(old);
-        lastFrameAt=Date.now();
-      }
-    }catch(e){}
-  }, 200);
-}
-
-async function openBrowser(){
-  const url=$('url').value.trim() || 'https://www.zhihu.com/';
-  log('task','打开 Chrome: '+url);
-  const j=await jpost('/api/omni/live/browser',{url:url});
-  if(!j.ok){ log('err','打开失败: '+(j.error||'')); return; }
-  log('task','已打开窗口: '+(j.window? j.window.title : '(等待窗口)'));
-  pollState();
-}
-async function startStream(){
-  const j=await jpost('/api/omni/live/start',{});
-  if(!j.ok){ log('err','启动视频流失败: '+(j.error||'')); return; }
-  log('task','视频流已启动: '+JSON.stringify(j.window||{}));
-  shotLoop(); pollState();
-}
-async function stopStream(){
-  const j=await jpost('/api/omni/live/stop',{});
-  log('', j.ok?'已停止视频流':'停止失败: '+(j.error||''));
-  pollState();
-}
-async function runTask(){
-  const goal=$('goal').value.trim();
-  if(!goal){ log('err','请输入指令'); return; }
-  const j=await jpost('/api/omni/live/task',{instruction:goal});
-  if(!j.ok){ log('err','发送指令失败: '+(j.error||'')); return; }
-  log('task','已发送指令: '+goal);
-  pollState();
-}
-async function abortTask(){
-  const j=await jpost('/api/omni/live/abort',{});
-  log('', j.ok?'已请求中止':'中止失败: '+(j.error||''));
-}
-async function loadProcs(){
-  try{
-    const j=await jget('/api/omni/processes?limit=40');
-    if(!j.ok){ $('procs').textContent='读取进程失败: '+(j.error||''); return; }
-    const box=$('procs'); box.classList.remove('muted'); box.innerHTML='';
-    for(const p of (j.processes||[])){
-      const d=document.createElement('div'); d.className='p';
-      d.innerHTML='<span class="n">'+esc(p.name)+'</span><span class="muted">PID '+p.pid+'</span><span class="muted">'+p.mem_mb+' MB</span>';
-      box.appendChild(d);
-    }
-  }catch(e){}
+async function frameLoop(){
+ if(frameBusy) return;
+ if(!st || !st.active || !st.stream || !st.stream.ready){ return; }
+ frameBusy = true;
+ try{
+  const r = await fetch('/api/omni/session/frame?t=' + Date.now(), {cache:'no-store'});
+  if(!r.ok) return;
+  const blob = await r.blob();
+  const u = URL.createObjectURL(blob);
+  $('shot').src = u;
+  $('shot').style.display = 'block';
+  $('placeholder').style.display = 'none';
+  if(frameUrl) URL.revokeObjectURL(frameUrl);
+  frameUrl = u;
+ }catch(e){} finally{ frameBusy = false; }
 }
 
 refreshStatus();
-shotLoop();
+loadWindows();
 pollState();
 setInterval(refreshStatus, 15000);
 setInterval(pollState, 700);
-setInterval(pollEvents, 900);
-loadProcs();
-</script></body></html>`
+setInterval(frameLoop, 250);
+</script>
+</body></html>`

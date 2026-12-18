@@ -216,3 +216,38 @@ curl -s -X POST http://127.0.0.1:9011/agent/chat -H 'Content-Type: application/j
   -d '{"stream_id":"demo","message":"现在画面在发生什么变化？"}'
 curl -s -X POST http://127.0.0.1:9011/streams/demo/stop
 ```
+
+---
+
+## 6. 会话 WebSocket API（Omni 电脑控制）
+
+`app.py` 新增了用于桌面 Agent 的有状态 WebSocket 会话，和上面的
+`/streams` REST 流相互独立：
+
+```text
+ws://<gpu8>:9011/ws/sessions/{sid}
+```
+
+* 二进制消息 = `struct.pack("!dI", capture_ts, seq) + jpeg_bytes`。`capture_ts` 必须用
+  客户端**采集时**的 epoch 时间（不是 sidecar 接收时间），这样动作后能判断关键帧是否
+  真的在动作之后采集。
+* 文本 JSON：`hello`（选项）→ `ready`；`task`（一句话指令）→ 多条 `action`；
+  本地逐条回 `action_result`（含 `executed` 和完成时间 `action_ts`）→ `task_done`。
+  `stop` 中止任务但不断 WS；`state` 约每 400ms 推一份统计/步骤/事件。
+* sidecar 为每个 session 创建独立 `StreamRuntime`：快速默认 15fps push 输入、`frame_tokens=448`、
+  门控（change/moderate/keepalive/fresh，`max_encode_fps=12`、`max_interval=0.20s`）后
+  最多保留 16 个关键帧。
+  没有 `task` 时不调用模型。
+* 快速默认 `history_frames=0`、`max_tokens=64`、`recent_steps=4`；历史开启时每张低清帧
+  64 tokens、时间窗 1.2s，历史图由缓存 JPEG 懒编码并缓存在 session 中。动作请求使用
+  结构化输出（`response_format=json_schema`）约束成合法动作 JSON。
+* 模型返回后若动作前快照与最新帧的灰度缩略图分块差分达到 `stale_thresh`，旧结果直接
+  丢弃并用最新帧重问，最多 5 次；过期动作不会被发去执行。动作成功后显式请求
+  `request_keyframe(action_ts + fresh_grace_s)`，即使画面完全没变也强制把动作后第一帧
+  以 `reason=fresh` 收入环，再等 `ts > action_ts + 0.05s`（默认 2s 超时）决定下一步。
+* `GET /sessions` 可看当前活会话摘要；`/health` 多返回 `sessions` 数量。旧 REST
+  `/streams`、`/ask` 等保持原样。
+
+实现：`session.py`（`ActionSession`/`SessionManager`）；接入：`app.py` 的
+`@app.websocket("/ws/sessions/{sid}")`。桌面端和 UI 说明见
+`docs/omni-demo.md` 与 `examples/plugins/computer-use/session_live.py`。

@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 from .encoder import VisionEncoder
-from .keyframe import KeyframeGate
+from .keyframe import GateDecision, KeyframeGate
 from .source import Frame, OpenCVSource, PushSource, ReaderThread, SyntheticSource
 from .vllm_client import AskResult, FrameSpec, ask_with_frames, chat_text
 
@@ -135,6 +135,10 @@ class StreamRuntime:
         self._encode_busy = False
         self._last_encode_t = -1e9
         self._last_narration_t = 0.0
+        # A post-action frame is control-loop state, not an optional keyframe:
+        # force the first capture after this capture timestamp into the ring
+        # even when the pixels are identical to the previous frame.
+        self._force_after_ts: float | None = None
 
         # metrics
         self.captured = 0
@@ -143,6 +147,8 @@ class StreamRuntime:
         self.keepalive = 0
         self.change_cnt = 0
         self.moderate_cnt = 0
+        self.action_cnt = 0
+        self.worker_errors = 0
         self.encode_ms_ema = 0.0
         self.encode_lag_ms_ema = 0.0
         self.encode_fps_ema = 0.0
@@ -195,8 +201,12 @@ class StreamRuntime:
             self._narrator = threading.Thread(target=self._narrate_loop, name=f"narr-{self.stream_id}", daemon=True)
             self._narrator.start()
 
-    def push_jpeg(self, data: bytes) -> int:
-        """Feed one JPEG frame into a push stream; returns the push sequence."""
+    def push_jpeg(self, data: bytes, ts: float | None = None) -> int:
+        """Feed one JPEG frame into a push stream; returns the push sequence.
+
+        ``ts`` is the capture time on the producer.  Omit it for the legacy
+        HTTP endpoints and the arrival time is used instead.
+        """
         if self._push_src is None:
             raise RuntimeError("stream is not a push stream")
         import cv2
@@ -205,7 +215,24 @@ class StreamRuntime:
         bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if bgr is None:
             raise ValueError("cannot decode jpeg frame")
-        return self._push_src.push(bgr)
+        return self._push_src.push(bgr, ts=ts)
+
+    def request_keyframe(self, after_ts: float | None = None) -> None:
+        """Force the first frame captured after ``after_ts`` into the ring.
+
+        The normal gate is deliberately change-driven.  That is useful while
+        idle, but wrong immediately after an action: a click that produces no
+        visual change still needs a post-action frame so the agent can close
+        the control loop instead of waiting for the keepalive interval.
+        """
+        target = time.time() if after_ts is None else float(after_ts)
+        with self._lock:
+            kfs = self._keyframes
+            if kfs and kfs[-1].ts > target:
+                return
+            if self._force_after_ts is None or target < self._force_after_ts:
+                self._force_after_ts = target
+            self._new_frame.set()
 
     def stop(self) -> None:
         self._stop.set()
@@ -228,6 +255,19 @@ class StreamRuntime:
         self._new_frame.set()
 
     def _work(self) -> None:
+        # The encoder worker must never die silently: losing this thread looks
+        # exactly like "action executed, then no fresh frames ever arrive".
+        while not self._stop.is_set():
+            try:
+                self._work_loop()
+            except Exception as e:
+                self.worker_errors += 1
+                self.last_error = "encoder worker: %s: %s" % (type(e).__name__, e)
+                if self.worker_errors <= 3:
+                    print("[runtime %s] %s" % (self.stream_id, self.last_error), flush=True)
+                self._stop.wait(0.05)
+
+    def _work_loop(self) -> None:
         last_seq = 0
         while not self._stop.is_set():
             self._new_frame.wait(0.05)
@@ -244,6 +284,8 @@ class StreamRuntime:
             fr = reader.snapshot()
             if fr is None:
                 continue
+            with self._lock:
+                force_target = self._force_after_ts
             self._latest_frame = fr
             # throttled JPEG snapshot for the UI
             now = time.time()
@@ -256,15 +298,30 @@ class StreamRuntime:
                 self.last_error = f"thumb: {e}"
                 continue
             decision = self._gate.observe(small, now)
-            if not decision.encode:
+            force_due = force_target is not None and fr.ts > force_target
+            if not decision.encode and not force_due:
                 self.skipped += 1
                 continue
             # hard rate cap on encoding (KV / GPU protection)
             if now - self._last_encode_t < 1.0 / max(self.max_encode_fps, 0.1):
                 self.skipped += 1
                 continue
+            if force_due:
+                # The gate may have called this frame a skip/keepalive.  It is
+                # nevertheless the first post-action observation and must be
+                # encoded and retained.
+                if not decision.encode:
+                    decision = GateDecision(
+                        True, getattr(decision, "score", 0.0), "fresh",
+                        getattr(decision, "global_score", 0.0),
+                        getattr(decision, "local_score", 0.0),
+                    )
+                self.action_cnt += 1
             self._gate.commit(small, now)
             self._last_encode_t = now
+            if force_due:
+                with self._lock:
+                    self._force_after_ts = None
             self._encode_frame(fr, decision, now)
 
     def _encode_frame(self, fr: Frame, decision, now: float) -> None:
@@ -508,6 +565,7 @@ class StreamRuntime:
                 "change": self.change_cnt,
                 "moderate": self.moderate_cnt,
                 "keepalive": self.keepalive,
+                "fresh": self.action_cnt,
                 "encode_fps": round(enc_fps, 2),
                 "encode_ms_ema": round(self.encode_ms_ema, 1),
                 "encode_lag_ms_ema": round(self.encode_lag_ms_ema, 1),
@@ -517,6 +575,7 @@ class StreamRuntime:
                 "tokens_last": kfs[-1].tokens if kfs else 0,
                 "window_tokens": sum(k.tokens for k in self._pick_frames()),
             },
+            "worker_errors": self.worker_errors,
             "events": [e.to_dict() for e in evs[-30:]],
             "last_error": self.last_error,
         }

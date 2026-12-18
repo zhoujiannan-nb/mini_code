@@ -67,6 +67,7 @@ def chat_text(
     max_tokens: int = 128,
     temperature: float = 0.0,
     tools: list[dict[str, Any]] | None = None,
+    response_format: dict[str, Any] | None = None,
     timeout: float = 300.0,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
@@ -78,6 +79,11 @@ def chat_text(
     }
     if tools:
         body["tools"] = tools
+    if response_format:
+        # vLLM 0.33 supports OpenAI-style response_format with json_schema.
+        # This constrains the action object to valid JSON instead of relying
+        # solely on the system prompt.
+        body["response_format"] = response_format
     return _post("/v1/chat/completions", body, timeout=timeout)
 
 
@@ -87,6 +93,7 @@ def ask_with_frames(
     system_prompt: str | None = None,
     max_tokens: int = 96,
     temperature: float = 0.0,
+    response_format: dict[str, Any] | None = None,
     timeout: float = 300.0,
 ) -> AskResult:
     if system_prompt is None:
@@ -116,7 +123,8 @@ def ask_with_frames(
         {"role": "user", "content": content},
     ]
     t0 = time.perf_counter()
-    raw = chat_text(messages, max_tokens=max_tokens, temperature=temperature, timeout=timeout)
+    raw = chat_text(messages, max_tokens=max_tokens, temperature=temperature,
+                    response_format=response_format, timeout=timeout)
     latency = time.perf_counter() - t0
     choice = (raw.get("choices") or [{}])[0]
     msg = choice.get("message") or {}

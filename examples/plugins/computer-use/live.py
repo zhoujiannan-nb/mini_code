@@ -199,6 +199,163 @@ def draw_reference_grid(im):
 
 
 
+def _overlay_num(v, default=None):
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return default
+    if n != n:  # NaN
+        return default
+    return max(0.0, min(1000.0, n))
+
+
+def _overlay_num_text(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return "?"
+    return ("%d" % round(f)) if abs(f - round(f)) < 0.05 else ("%.1f" % f)
+
+
+def _overlay_point(im, action, xk="x", yk="y"):
+    x = _overlay_num(action.get(xk))
+    y = _overlay_num(action.get(yk))
+    if x is None or y is None:
+        return None
+    w, h = im.size
+    return int(round(x / 1000.0 * w)), int(round(y / 1000.0 * h))
+
+
+def _overlay_text_box(d, text, font, W, H, anchor, color, *, prefer="above",
+                      fill=(12, 16, 22, 230), text_fill=None):
+    """Draw a readable dark callout and keep it inside the frame."""
+    bbox = d.textbbox((0, 0), text, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    pad_x, pad_y = 9, 6
+    bw, bh = tw + pad_x * 2, th + pad_y * 2 + 2
+    px, py = anchor
+    if prefer == "above":
+        bx, by = px + 24, py - bh - 18
+        if bx + bw > W - 6:
+            bx = px - bw - 24
+        if by < 6:
+            by = py + 22
+    else:  # bottom centre, used for keyboard/text actions
+        bx, by = (W - bw) // 2, H - bh - max(16, H // 40)
+    bx = max(6, min(W - bw - 6, int(bx)))
+    by = max(6, min(H - bh - 6, int(by)))
+    d.rounded_rectangle([bx, by, bx + bw, by + bh], radius=7,
+                        fill=fill, outline=color, width=2)
+    d.text((bx + pad_x, by + pad_y - bbox[1]), text, font=font,
+           fill=text_fill or color)
+    return bx, by, bw, bh
+
+
+def _overlay_pointer(d, px, py, W, H, color, scale=1.0):
+    """A cursor arrow whose tip is exactly on the click point, plus a ring."""
+    r = max(12, int(round(min(W, H) * 0.023)))
+    d.ellipse([px - r, py - r, px + r, py + r], outline=(8, 12, 16, 255), width=6)
+    d.ellipse([px - r, py - r, px + r, py + r], outline=color, width=3)
+    d.ellipse([px - 3, py - 3, px + 3, py + 3], fill=color)
+    # Tip at the target; body down-right (mirror at the edges so it stays visible).
+    s = max(0.85, min(1.7, min(W, H) / 700.0)) * scale
+    base = [(0, 0), (0, 24), (6, 18), (11, 29), (17, 26), (12, 16), (21, 15)]
+    dx = 1 if px < W - 28 else -1
+    dy = 1 if py < H - 34 else -1
+    pts = [(int(round(px + dx * x * s)), int(round(py + dy * y * s)))
+           for x, y in base]
+    d.polygon(pts, fill=(255, 255, 255, 250), outline=(0, 0, 0, 255))
+    d.line(pts + [pts[0]], fill=(0, 0, 0, 255), width=2)
+    return pts[0]
+
+
+def draw_action_overlay(im, action, executed=True):
+    """Burn a transparent feedback layer for the *previous* action into a frame.
+
+    The glyph is deliberately labelled VIRTUAL: it is not part of the target
+    app, not a clickable element and not the host pointer.  Its tip/ring is at
+    the normalized coordinate the model just sent, so it helps it connect the
+    last action with the visible result.  No exception from drawing is allowed
+    to break the capture loop; failure simply leaves the frame untouched.
+    """
+    if im is None or not isinstance(action, dict):
+        return im
+    try:
+        name = str(action.get("action") or "").strip()
+        if not name or name == "done":
+            return im
+        rgb = im.convert("RGB")
+        W, H = rgb.size
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        ok = bool(executed)
+        color = (255, 209, 64, 250) if ok else (255, 96, 104, 250)
+        fs = max(15, min(26, int(round(min(W, H) / 36.0))))
+        font = _load_font(fs)
+        if font is None:
+            return im
+        repeat = 1
+        try:
+            repeat = max(1, min(20, int(round(float(action.get("repeat", 1))))))
+        except (TypeError, ValueError):
+            pass
+        coord = "(%s,%s)" % (_overlay_num_text(action.get("x")),
+                             _overlay_num_text(action.get("y")))
+        if name in ("click", "double_click", "right_click"):
+            title = {"click": "CLICK", "double_click": "DOUBLE CLICK",
+                     "right_click": "RIGHT CLICK"}[name]
+            label = ("VIRTUAL " + title + " " + coord) if ok else ("NOT EXECUTED " + title)
+            p = _overlay_point(rgb, action)
+            if p is not None:
+                _overlay_pointer(d, p[0], p[1], W, H, color)
+                _overlay_text_box(d, label, font, W, H, p, color)
+        elif name == "drag":
+            p1, p2 = _overlay_point(rgb, action), _overlay_point(rgb, action, "x2", "y2")
+            label = "VIRTUAL DRAG " + coord + " -> (%s,%s)" % (
+                _overlay_num_text(action.get("x2")), _overlay_num_text(action.get("y2")))
+            if p1 is not None and p2 is not None:
+                d.line([p1, p2], fill=(8, 12, 16, 240), width=max(6, fs // 3))
+                d.line([p1, p2], fill=color, width=max(3, fs // 5))
+                _overlay_pointer(d, p1[0], p1[1], W, H, color, 0.8)
+                _overlay_pointer(d, p2[0], p2[1], W, H, color, 0.8)
+                _overlay_text_box(d, label, font, W, H,
+                                  ((p1[0] + p2[0]) // 2, min(p1[1], p2[1])), color)
+            else:
+                _overlay_text_box(d, label, font, W, H, (W // 2, H // 2), color, prefer="bottom")
+        elif name == "key":
+            key = str(action.get("key") or "?")
+            label = "VIRTUAL KEY  %s" % key
+            if repeat > 1:
+                label += "  x%d" % repeat
+            if not ok:
+                label = "NOT EXECUTED  " + label[len("VIRTUAL "):]
+            _overlay_text_box(d, label, font, W, H, (W // 2, H - 1), color, prefer="bottom")
+        elif name == "type":
+            text = " ".join(str(action.get("text") or "").split())
+            if len(text) > 68:
+                text = text[:65] + "..."
+            label = ('VIRTUAL TYPE  "%s"' % text) if ok else ('NOT EXECUTED  TYPE  "%s"' % text)
+            _overlay_text_box(d, label, font, W, H, (W // 2, H - 1), color, prefer="bottom")
+        elif name == "scroll":
+            dy = _overlay_num_text(action.get("dy", 3))
+            label = "VIRTUAL SCROLL dy=%s %s" % (dy, coord)
+            p = _overlay_point(rgb, action)
+            if p is not None:
+                _overlay_pointer(d, p[0], p[1], W, H, color)
+                _overlay_text_box(d, label, font, W, H, p, color)
+            else:
+                _overlay_text_box(d, label, font, W, H, (W // 2, H // 2), color, prefer="bottom")
+        elif name == "wait":
+            label = "VIRTUAL WAIT" if ok else "WAIT NOT EXECUTED"
+            _overlay_text_box(d, label, font, W, H, (W // 2, H - 1), color, prefer="bottom")
+        else:
+            _overlay_text_box(d, "VIRTUAL " + name.upper(), font, W, H,
+                              (W // 2, H // 2), color, prefer="bottom")
+        return Image.alpha_composite(rgb.convert("RGBA"), layer).convert("RGB")
+    except Exception:
+        return im
+
+
 # ---------------------------------------------------------------------------
 # tiny HTTP client for the vision sidecar
 # ---------------------------------------------------------------------------
