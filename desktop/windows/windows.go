@@ -21,6 +21,7 @@ import (
 const (
 	instanceMutex = `Local\MiniCodeDesktopSingleInstance`
 	pipeName      = `\\.\pipe\mini_code_desktop`
+	protocolKey   = `Software\Classes\minicode`
 )
 
 var (
@@ -46,7 +47,36 @@ const (
 	dwmwaCornerPref = 33
 )
 
-func New() desktop.Platform { return &platform{} }
+func New() desktop.Platform {
+	registerProtocol()
+	return &platform{}
+}
+
+func registerProtocol() {
+	exe, err := os.Executable()
+	if err != nil {
+		slog.Warn("desktop: protocol registration skipped", "err", err)
+		return
+	}
+	if abs, err := filepath.Abs(exe); err == nil {
+		exe = abs
+	}
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, protocolKey, registry.SET_VALUE)
+	if err != nil {
+		slog.Warn("desktop: protocol registration failed", "err", err)
+		return
+	}
+	defer key.Close()
+	_ = key.SetStringValue("", "URL:MiniCode Protocol")
+	_ = key.SetStringValue("URL Protocol", "")
+	cmd, _, err := registry.CreateKey(registry.CURRENT_USER, protocolKey+`\shell\open\command`, registry.SET_VALUE)
+	if err != nil {
+		slog.Warn("desktop: protocol command registration failed", "err", err)
+		return
+	}
+	defer cmd.Close()
+	_ = cmd.SetStringValue("", `"`+exe+`" "%1"`)
+}
 
 type platform struct{}
 
@@ -80,7 +110,7 @@ func (p *platform) AcquireSingleInstance() (bool, func()) {
 	return true, func() { windows.CloseHandle(h) }
 }
 
-func (p *platform) NotifyExisting() error {
+func (p *platform) NotifyExisting(sessionID string) error {
 	pipe, _ := windows.UTF16PtrFromString(pipeName)
 	deadline := time.Now().Add(5 * time.Second)
 	logged := false
@@ -88,7 +118,7 @@ func (p *platform) NotifyExisting() error {
 	for time.Now().Before(deadline) {
 		conn, err := windows.CreateFile(pipe, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
 		if err == nil {
-			werr := windows.WriteFile(conn, []byte("show\n"), nil, nil)
+			werr := windows.WriteFile(conn, []byte(desktop.ShowMessage(sessionID)), nil, nil)
 			windows.CloseHandle(conn)
 			if werr == nil {
 				return nil
@@ -106,11 +136,11 @@ func (p *platform) NotifyExisting() error {
 	return fmt.Errorf("no reachable instance: %w", lastErr)
 }
 
-func (p *platform) StartShowListener(onShow func()) {
+func (p *platform) StartShowListener(onShow func(sessionID string)) {
 	go p.showListenerLoop(onShow)
 }
 
-func (p *platform) showListenerLoop(onShow func()) {
+func (p *platform) showListenerLoop(onShow func(sessionID string)) {
 	name, _ := windows.UTF16PtrFromString(pipeName)
 	pipe, err := windows.CreateNamedPipe(
 		name, windows.PIPE_ACCESS_INBOUND, 0, 1, 4096, 4096, 0, nil)
@@ -137,7 +167,7 @@ func (p *platform) showListenerLoop(onShow func()) {
 			rerr := windows.ReadFile(pipe, buf, &got, nil)
 			if got > 0 {
 				data = append(data, buf[:got]...)
-				if strings.Contains(string(data), "show") {
+				if strings.Contains(string(data), "\n") {
 					break
 				}
 			}
@@ -148,8 +178,8 @@ func (p *platform) showListenerLoop(onShow func()) {
 		windows.DisconnectNamedPipe(pipe)
 		if len(data) > 0 {
 			slog.Info("desktop: instance pipe message", "data", string(data))
-			if strings.Contains(string(data), "show") {
-				onShow()
+			if sid, ok := desktop.ParseShowMessage(string(data)); ok {
+				onShow(sid)
 			}
 		}
 	}
@@ -299,10 +329,8 @@ func (p *platform) RunTray(icon []byte, onOpen func(), onExit func()) {
 
 func (p *platform) Notify(title, body string, warn bool, sessionID string) {
 	slog.Info("desktop: tray notify", "title", title, "body", body, "warn", warn, "session", sessionID)
-	showNotifyPopup(title, body, warn, sessionID)
+	showToast(title, body, toastLaunchURL(sessionID))
 }
-
-func (p *platform) SetNotifyClick(fn func(string)) { SetNotifyClick(fn) }
 
 type window struct {
 	wv webview2.WebView

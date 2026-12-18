@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -45,15 +46,62 @@ type WindowOptions struct {
 type Platform interface {
 	Fatal(msg string)
 	AcquireSingleInstance() (first bool, release func())
-	NotifyExisting() error
-	StartShowListener(onShow func())
+	NotifyExisting(sessionID string) error
+	StartShowListener(onShow func(sessionID string))
 	NewWindow(opts WindowOptions) (Window, error)
 	ShowWindow(w Window)
 	SetDarkTitleBar(w Window, dark bool)
 	PrefersDark() bool
 	RunTray(icon []byte, onOpen func(), onExit func())
 	Notify(title, body string, warn bool, sessionID string)
-	SetNotifyClick(fn func(sessionID string))
+}
+
+const (
+	openLinkPrefix = "minicode://"
+	showMessage    = "show"
+)
+
+func HasOpenLink(args []string) bool {
+	for _, arg := range args {
+		if strings.HasPrefix(strings.ToLower(arg), openLinkPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func ParseOpenSession(args []string) string {
+	for _, arg := range args {
+		if !strings.HasPrefix(strings.ToLower(arg), openLinkPrefix) {
+			continue
+		}
+		u, err := url.Parse(arg)
+		if err != nil {
+			return ""
+		}
+		return u.Query().Get("session")
+	}
+	return ""
+}
+
+func ShowMessage(sessionID string) string {
+	clean := strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == '\t' {
+			return -1
+		}
+		return r
+	}, sessionID)
+	return showMessage + "\t" + clean + "\n"
+}
+
+func ParseShowMessage(raw string) (string, bool) {
+	text := strings.TrimSpace(raw)
+	if !strings.HasPrefix(text, showMessage) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(text, showMessage)
+	rest = strings.TrimPrefix(rest, "\t")
+	return rest, true
 }
 
 type Deps struct {
@@ -116,22 +164,7 @@ func (a *appState) isClosed() bool {
 	return a.closed
 }
 
-func (a *appState) handleShow() {
-	a.mu.Lock()
-	w := a.current
-	closed := a.closed
-	a.mu.Unlock()
-	if closed {
-		return
-	}
-	if w != nil {
-		a.platform.ShowWindow(w)
-		return
-	}
-	a.requestOpen()
-}
-
-func (a *appState) handleNotifyClick(sessionID string) {
+func (a *appState) handleShow(sessionID string) {
 	a.mu.Lock()
 	w := a.current
 	closed := a.closed
@@ -199,11 +232,12 @@ func Run(args []string, d Deps) {
 		}
 	}
 
+	launchSession := ParseOpenSession(args)
 	first, release := platform.AcquireSingleInstance()
 	if !first {
-		if err := platform.NotifyExisting(); err != nil {
+		if err := platform.NotifyExisting(launchSession); err != nil {
 			time.Sleep(1500 * time.Millisecond)
-			if err2 := platform.NotifyExisting(); err2 != nil {
+			if err2 := platform.NotifyExisting(launchSession); err2 != nil {
 				slog.Info("desktop: no reachable instance, starting a new one anyway", "err", err2)
 			} else {
 				slog.Info("desktop: existing instance focused, exiting")
@@ -250,25 +284,27 @@ func Run(args []string, d Deps) {
 		openCh:   make(chan struct{}, 1),
 		closeCh:  make(chan struct{}),
 	}
-
-	platform.SetNotifyClick(app.handleNotifyClick)
+	if launchSession != "" {
+		app.pending = launchSession
+	}
 
 	if rt != nil {
 		rt.WatchTaskEnds(func(sessionID, title string, interrupted bool) {
 			if sessionID == "" {
 				return
 			}
-			if title == "" {
+			label := title
+			if label == "" {
 				if len(sessionID) > 8 {
-					title = "会话 " + sessionID[:8]
+					label = "会话 " + sessionID[:8]
 				} else {
-					title = "会话 " + sessionID
+					label = "会话 " + sessionID
 				}
 			}
 			if interrupted {
-				platform.Notify(title+" 已停止", "点击查看该会话", true, sessionID)
+				platform.Notify("会话已停止", label, true, sessionID)
 			} else {
-				platform.Notify(title+" 已完成", "点击查看该会话", false, sessionID)
+				platform.Notify("会话已完成", label, false, sessionID)
 			}
 		})
 	}
@@ -297,7 +333,7 @@ func Run(args []string, d Deps) {
 
 	slog.Info("starting desktop channel", "port", port, "url", app.url)
 
-	platform.RunTray(d.TrayIcon, app.handleShow, app.shutdown)
+	platform.RunTray(d.TrayIcon, func() { app.handleShow("") }, app.shutdown)
 
 	for {
 		if app.isClosed() {

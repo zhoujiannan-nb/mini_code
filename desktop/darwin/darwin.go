@@ -78,14 +78,14 @@ func (p *platform) AcquireSingleInstance() (bool, func()) {
 	}
 }
 
-func (p *platform) NotifyExisting() error {
+func (p *platform) NotifyExisting(sessionID string) error {
 	path := socketPath()
 	deadline := time.Now().Add(5 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
 		conn, err := net.Dial("unix", path)
 		if err == nil {
-			_, werr := conn.Write([]byte("show\n"))
+			_, werr := conn.Write([]byte(desktop.ShowMessage(sessionID)))
 			conn.Close()
 			if werr == nil {
 				return nil
@@ -99,7 +99,7 @@ func (p *platform) NotifyExisting() error {
 	return fmt.Errorf("no reachable instance: %w", lastErr)
 }
 
-func (p *platform) StartShowListener(onShow func()) {
+func (p *platform) StartShowListener(onShow func(sessionID string)) {
 	path := socketPath()
 	_ = os.Remove(path)
 	l, err := net.Listen("unix", path)
@@ -117,8 +117,10 @@ func (p *platform) StartShowListener(onShow func()) {
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				io.Copy(io.Discard, c)
-				onShow()
+				data, _ := io.ReadAll(c)
+				if sid, ok := desktop.ParseShowMessage(string(data)); ok {
+					onShow(sid)
+				}
 			}(conn)
 		}
 	}()
@@ -151,8 +153,6 @@ func (p *platform) SetDarkTitleBar(w desktop.Window, dark bool) {
 func (p *platform) PrefersDark() bool { return false }
 
 func (p *platform) Notify(title, body string, warn bool, sessionID string) {}
-
-func (p *platform) SetNotifyClick(fn func(string)) {}
 
 func (p *platform) RunTray(icon []byte, onOpen func(), onExit func()) {
 	systray.Register(func() {

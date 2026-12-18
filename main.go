@@ -18,6 +18,7 @@ import (
 	"github.com/user/mini_code/approval"
 	"github.com/user/mini_code/channels"
 	"github.com/user/mini_code/config"
+	"github.com/user/mini_code/desktop"
 	"github.com/user/mini_code/provider"
 	"github.com/user/mini_code/session"
 	"github.com/user/mini_code/super"
@@ -160,6 +161,10 @@ func main() {
 	util.SetupDefaultFileLogger()
 
 	args := os.Args[1:]
+	if desktop.HasOpenLink(args) {
+		runDesktop(args)
+		return
+	}
 	mode := ""
 	var rest []string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
