@@ -79,8 +79,6 @@ type AgentLoop struct {
 
 	injections func() []string
 
-	workerNotice func([]provider.Message) provider.Message
-
 	calib     *tokenCalibrator
 	estBefore int
 }
@@ -88,10 +86,6 @@ type AgentLoop struct {
 func (l *AgentLoop) SetUserImages(images []string) { l.userImages = images }
 
 func (l *AgentLoop) SetInjections(fn func() []string) { l.injections = fn }
-
-func (l *AgentLoop) SetWorkerNotice(fn func([]provider.Message) provider.Message) {
-	l.workerNotice = fn
-}
 
 func (l *AgentLoop) SetTokenCalibrator(c *tokenCalibrator) { l.calib = c }
 
@@ -364,18 +358,6 @@ func (l *AgentLoop) autoCompactLimit() int {
 	return InputBudgetFraction(l.inputBudget(), compactInputFraction)
 }
 
-func (l *AgentLoop) applyWorkerNotice(messages []provider.Message) []provider.Message {
-	if l.workerNotice == nil {
-		return messages
-	}
-	want := l.workerNotice(messages)
-	if strings.TrimSpace(want.GetText()) == "" {
-		return messages
-	}
-	l.emitEvent(EventUserMessage, 0, map[string]any{"text": want.GetText(), "source": "worker_notice"})
-	return append(messages, want)
-}
-
 func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, history []provider.Message) (*LoopResult, error) {
 	resumeFromHistory := len(history) > 0 && IsCompactRequest(history[len(history)-1])
 	manualCompaction := IsCompactRequestText(userMessage)
@@ -408,7 +390,7 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 		slog.Info("resuming in-flight compaction turn", "messages", len(messages), "manual", manualCompaction)
 	} else {
 		messages = StripCompactRequests(messages)
-		messages = l.applyWorkerNotice(messages)
+		messages = StripWorkerNotices(messages)
 	}
 
 	for turn := 1; turn <= l.maxTurns; turn++ {
@@ -577,6 +559,7 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 				slog.Warn("compaction turn produced no usable summary; continuing uncompacted",
 					"turn", turn, "dropped_tool_calls", len(resp.ToolCalls), "content_chars", len(resp.Content))
 				messages = StripCompactRequests(messages)
+				messages = StripWorkerNotices(messages)
 				l.compactionBlocked = true
 				l.emitEvent(EventCompaction, turn, map[string]any{
 					"kind": kind, "phase": "error", "error": "模型未返回可用摘要",

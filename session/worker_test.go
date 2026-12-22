@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -69,12 +70,6 @@ func TestWorkerCreateJoinAndCascadeDelete(t *testing.T) {
 	if fi, err := os.Stat(w.WorkDir); err != nil || !fi.IsDir() {
 		t.Fatalf("shared workspace missing: %v", err)
 	}
-	if rec, err := svc.Get(w.WorkerID); err != nil || rec == nil || rec.Note != "" || rec.NoteVer != 0 {
-		t.Fatalf("a new worker must carry an empty v0 公约: %+v %v", rec, err)
-	}
-	if _, err := os.Stat(filepath.Join(w.WorkDir, "worker.md")); !os.IsNotExist(err) {
-		t.Fatalf("the 公约 must live in the row, not in a file: %v", err)
-	}
 
 	if _, err := svc.Create("gpu-bench", "", a.WorkDir(), ""); err == nil {
 		t.Fatal("Create with a duplicate name should fail")
@@ -131,94 +126,9 @@ func TestWorkerCreateJoinAndCascadeDelete(t *testing.T) {
 	}
 }
 
-func TestWorkerNoteVersionNotice(t *testing.T) {
+func TestLegacyWorkerNoticeStripped(t *testing.T) {
 	mgr, svc := newTestWorkerEnv(t)
-	s := mustSession(t, mgr, "note-version")
-	w, err := svc.Create("docs", "整理文档", s.WorkDir(), "")
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if _, err := svc.Join(s.ID(), w.WorkerID); err != nil {
-		t.Fatalf("Join: %v", err)
-	}
-	if n := s.WorkerNotice(nil); n.GetText() != "" {
-		t.Fatalf("an empty 公约 must not produce a notice: %q", n.GetText())
-	}
-	if p := buildPrompt(t, s); strings.Contains(p, "worker_notice") || strings.Contains(p, "<convention>") {
-		t.Fatal("the system prompt still carries worker content")
-	}
-
-	ver, err := svc.WriteNote(w.WorkerID, "所有产物放到 results/ 目录")
-	if err != nil {
-		t.Fatalf("WriteNote: %v", err)
-	}
-	if ver != 1 {
-		t.Fatalf("the first write produced v%d, want 1", ver)
-	}
-	msgs := []provider.Message{{Role: "system", Content: "SYS"}, {Role: "user", Content: "干活"}}
-	first := s.WorkerNotice(msgs)
-	if !IsWorkerNotice(first) {
-		t.Fatal("the notice is not recognizable as one")
-	}
-	if !strings.Contains(first.GetText(), "results/") || !strings.Contains(first.GetText(), noteMarker(w.WorkerID, 1)) {
-		t.Fatalf("the notice lacks the 公约 or its marker:\n%s", first.GetText())
-	}
-	held := append(append([]provider.Message(nil), msgs...), first)
-	if n := s.WorkerNotice(held); n.GetText() != "" {
-		t.Fatalf("a session holding the current version was notified again: %q", n.GetText())
-	}
-	if ver, err = svc.WriteNote(w.WorkerID, "第二条:commit 前先跑 go test"); err != nil || ver != 2 {
-		t.Fatalf("WriteNote v2 = %d (%v)", ver, err)
-	}
-	second := s.WorkerNotice(held)
-	if !strings.Contains(second.GetText(), "go test") || !strings.Contains(second.GetText(), noteMarker(w.WorkerID, 2)) {
-		t.Fatalf("the v2 notice is wrong:\n%s", second.GetText())
-	}
-	api := svc.ToolAPIFor(s.ID())
-	joined := provider.Message{Role: "tool", Content: api.Join(w.WorkerID)}
-	if !strings.Contains(joined.GetText(), noteMarker(w.WorkerID, 2)) {
-		t.Fatalf("the join result lacks the current version marker: %q", joined.GetText())
-	}
-	if n := s.WorkerNotice(append(append([]provider.Message(nil), msgs...), joined)); n.GetText() != "" {
-		t.Fatalf("joining should have consumed v2: %q", n.GetText())
-	}
-	if got := api.NoteRead(); !strings.Contains(got, "v2") || !strings.Contains(got, "go test") {
-		t.Fatalf("note_read: %q", got)
-	}
-	if ver, err := svc.WriteNote(w.WorkerID, "第三条:产物放 dist/"); err != nil || ver != 3 {
-		t.Fatalf("WriteNote v3 = %d (%v)", ver, err)
-	}
-	if n := s.WorkerNotice(held); !strings.Contains(n.GetText(), "dist/") {
-		t.Fatalf("the writer's own v3 should still reach the sessions holding v1: %q", n.GetText())
-	}
-}
-
-func TestWorkerNoteWriteValidation(t *testing.T) {
-	mgr, svc := newTestWorkerEnv(t)
-	s := mustSession(t, mgr, "note-validation")
-	w, err := svc.Create("api", "后端接口", s.WorkDir(), "")
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	ver, err := svc.WriteNote(w.WorkerID, "  带空白  \n")
-	if err != nil || ver != 1 {
-		t.Fatalf("WriteNote = %d (%v)", ver, err)
-	}
-	note, got, err := svc.ReadNote(w.WorkerID)
-	if err != nil || got != 1 || note != "带空白" {
-		t.Fatalf("ReadNote = %q v%d (%v)", note, got, err)
-	}
-	if _, err := svc.WriteNote(w.WorkerID, strings.Repeat("长", MaxNoteChars+1)); err == nil {
-		t.Fatal("an oversized 公约 should be refused")
-	}
-	if _, _, err := svc.ReadNote("w-does-not-exist"); err == nil {
-		t.Fatal("ReadNote on a missing worker should error")
-	}
-}
-
-func TestApplyWorkerNoticeOncePerTask(t *testing.T) {
-	mgr, svc := newTestWorkerEnv(t)
-	s := mustSession(t, mgr, "notice-append")
+	s := mustSession(t, mgr, "legacy-notice")
 	w, err := svc.Create("api", "后端接口", s.WorkDir(), "")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -226,69 +136,86 @@ func TestApplyWorkerNoticeOncePerTask(t *testing.T) {
 	if _, err := svc.Join(s.ID(), w.WorkerID); err != nil {
 		t.Fatalf("Join: %v", err)
 	}
-	if _, err := svc.WriteNote(w.WorkerID, "新约定:results/"); err != nil {
-		t.Fatalf("WriteNote: %v", err)
+	legacy := provider.Message{
+		Role:    "user",
+		Content: "<worker_notice>worker「api」的公约已更新到 v1:\n<convention>\n旧约定:results/\n</convention></worker_notice>\n\n" + workerNoticeNote + w.WorkerID + ":1",
 	}
-	loop := NewAgentLoop(nil, 4, nil, nil, nil, nil, nil, nil)
-	loop.SetWorkerNotice(s.WorkerNotice)
-
+	if !IsWorkerNotice(legacy) {
+		t.Fatal("legacy worker notice must stay recognizable")
+	}
 	msgs := []provider.Message{
 		{Role: "system", Content: "SYS"},
 		{Role: "user", Content: "干活"},
+		legacy,
+		{Role: "assistant", Content: "ok"},
 	}
-	msgs = loop.applyWorkerNotice(msgs)
-	if len(msgs) != 3 || !IsWorkerNotice(msgs[2]) {
-		t.Fatalf("notice was not appended to the tail: %+v", msgs)
+	stripped := StripWorkerNotices(msgs)
+	if got := countWorkerNotices(stripped); got != 0 {
+		t.Fatalf("legacy notices survived stripping: %d", got)
 	}
-	next := append(msgs, provider.Message{Role: "assistant", Content: "ok"})
-	if got := loop.applyWorkerNotice(next); len(got) != len(next) {
-		t.Fatalf("an up-to-date session got %d extra messages", len(got)-len(next))
+	if len(stripped) != 3 || stripped[0].Role != "system" || stripped[1].Content != "干活" || stripped[2].Role != "assistant" {
+		t.Fatalf("stripping changed ordinary messages: %+v", stripped)
 	}
-
-	before := append([]provider.Message(nil), next...)
-	if _, err := svc.WriteNote(w.WorkerID, "新约定:dist/"); err != nil {
-		t.Fatalf("WriteNote: %v", err)
+	p := buildPrompt(t, s)
+	if strings.Contains(p, "worker_notice") || strings.Contains(p, "<convention>") || strings.Contains(p, "公约") {
+		t.Fatal("the system prompt still carries worker note content")
 	}
-	after := loop.applyWorkerNotice(next)
-	if n := countWorkerNotices(after); n != 2 {
-		t.Fatalf("a newer 公约 should append one notice, got %d notices", n)
+	info := svc.ToolAPIFor(s.ID()).WorkerInfo()
+	if strings.Contains(info, "公约") || strings.Contains(info, "note_read") {
+		t.Fatalf("worker info still mentions notes: %q", info)
 	}
-	if len(after) != len(before)+1 {
-		t.Fatal("the update rewrote the conversation instead of appending")
-	}
-	for i := range before {
-		if after[i].GetText() != before[i].GetText() {
-			t.Fatalf("message %d changed on update (cache broken)", i)
+	for _, out := range []string{svc.ToolAPIFor(s.ID()).Join(w.WorkerID), svc.ToolAPIFor(s.ID()).Create("other", "", "")} {
+		if strings.Contains(out, "公约") || strings.Contains(out, "<convention>") {
+			t.Fatalf("tool output still carries worker notes: %q", out)
 		}
 	}
+}
 
-	child := mustSession(t, mgr, "child")
-	child.record.ParentID = "p"
-	loop.SetWorkerNotice(child.WorkerNotice)
-	if got := loop.applyWorkerNotice(after); len(got) != len(after) {
-		t.Fatal("a silent session must not append a notice")
+func TestLegacyWorkerNoticeNeverReachesModel(t *testing.T) {
+	var last atomic.Value
+	ts := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		last.Store(string(b))
+		rw.Header().Set("Content-Type", "text/event-stream")
+		rw.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n"))
+		rw.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+	client, err := provider.NewModelClient(config.ModelConfig{
+		Provider: "vllm", BaseURL: ts.URL, APIKey: "test",
+		ModelName: "test-model", MaxTokens: 100, ContextWindow: 4096,
+	})
+	if err != nil {
+		t.Fatalf("NewModelClient: %v", err)
 	}
-
-	free := mustSession(t, mgr, "free")
-	if id, _, _ := free.WorkerSnapshot(); id != WorkerOtherID {
-		t.Fatalf("a fresh root session should be born under %q, got %q", WorkerOtherID, id)
+	defer client.Close()
+	loop := NewAgentLoop(client, 3, tools.NewToolRegistry(), nil, nil, nil, nil, nil)
+	loop.compactionOn = false
+	legacy := provider.Message{
+		Role:    "user",
+		Content: "<worker_notice>旧公约全文:results/</worker_notice>\n\n" + workerNoticeNote + "w-old:1",
 	}
-	loop.SetWorkerNotice(free.WorkerNotice)
-	task1 := loop.applyWorkerNotice([]provider.Message{{Role: "user", Content: "hi"}})
-	if countWorkerNotices(task1) != 0 {
-		t.Fatalf("a fresh session should start notice-free: %+v", task1)
+	history := []provider.Message{
+		{Role: "system", Content: "SYS"},
+		{Role: "user", Content: "旧任务"},
+		legacy,
+		{Role: "assistant", Content: "旧回答"},
 	}
-
-	loop.SetWorkerNotice(s.WorkerNotice)
-	rebuilt, ok := RebuildContext(append(after, BuildCompactRequest("")), "summary here", CompactKeepMessages, CompactKeepMaxTokens)
-	if !ok {
-		t.Fatal("RebuildContext refused")
+	res, err := loop.Run(context.Background(), "SYS", "新任务", history)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
 	}
-	if countWorkerNotices(rebuilt) != 0 {
-		t.Fatal("a stale notice survived the compaction rebuild")
+	if got := countWorkerNotices(res.Messages); got != 0 {
+		t.Fatalf("Run kept %d legacy notices", got)
 	}
-	if got := loop.applyWorkerNotice(rebuilt); countWorkerNotices(got) != 1 {
-		t.Fatal("the notice was not re-created after a rebuild")
+	raw, _ := last.Load().(string)
+	if raw == "" {
+		t.Fatal("the fake model received no request")
+	}
+	for _, banned := range []string{workerNoticeNote, workerNoticeJoin, "results/", "<convention>"} {
+		if strings.Contains(raw, banned) {
+			t.Fatalf("legacy worker notice leaked to the model (%q): %s", banned, raw)
+		}
 	}
 }
 
@@ -331,7 +258,7 @@ func TestWorkersToolRegisteredForEveryRootSession(t *testing.T) {
 	}
 }
 
-func TestWorkerConventionReadOnlyForModel(t *testing.T) {
+func TestWorkerNoteToolingRemoved(t *testing.T) {
 	mgr, svc := newTestWorkerEnv(t)
 	s := mustSession(t, mgr, "gate")
 	w, err := svc.Create("api", "后端接口", s.WorkDir(), "")
@@ -341,14 +268,17 @@ func TestWorkerConventionReadOnlyForModel(t *testing.T) {
 	if _, err := svc.Join(s.ID(), w.WorkerID); err != nil {
 		t.Fatalf("Join: %v", err)
 	}
-	if _, ok := reflect.TypeOf(svc.ToolAPIFor(s.ID())).MethodByName("NoteWrite"); ok {
-		t.Fatal("WorkerToolAPI still exposes a NoteWrite method")
+	typ := reflect.TypeOf(svc.ToolAPIFor(s.ID()))
+	for _, method := range []string{"NoteRead", "NoteWrite"} {
+		if _, ok := typ.MethodByName(method); ok {
+			t.Fatalf("WorkerToolAPI still exposes a %s method", method)
+		}
 	}
-	if defs := toolJSON(t, s); strings.Contains(defs, "note_write") {
-		t.Fatalf("a tool schema still advertises note_write:\n%s", defs)
+	if defs := toolJSON(t, s); strings.Contains(defs, "note_read") || strings.Contains(defs, "note_write") {
+		t.Fatalf("a tool schema still advertises note actions:\n%s", defs)
 	}
-	if p := buildPrompt(t, s); strings.Contains(p, "note_write") {
-		t.Fatalf("the system prompt still suggests note_write:\n%s", p)
+	if p := buildPrompt(t, s); strings.Contains(p, "note_read") || strings.Contains(p, "note_write") || strings.Contains(p, "公约") {
+		t.Fatalf("the system prompt still mentions worker notes:\n%s", p)
 	}
 	cfg, _, _, err := s.preparePromptTools()
 	if err != nil {
@@ -357,7 +287,7 @@ func TestWorkerConventionReadOnlyForModel(t *testing.T) {
 	ap := &recordingApprover{reason: "user denied"}
 	mgr.SetApprover(ap)
 	gate := s.gateFor(cfg)
-	for _, action := range []string{"list", "note_read", "note_write"} {
+	for _, action := range []string{"list", "history", "messages"} {
 		if allow, msg := gate(context.Background(), "workers", map[string]interface{}{"action": action}); !allow {
 			t.Fatalf("workers(%s) was denied: %q", action, msg)
 		}
@@ -365,12 +295,12 @@ func TestWorkerConventionReadOnlyForModel(t *testing.T) {
 	if ap.called != 0 {
 		t.Fatalf("workers tool triggered %d approvals, want 0", ap.called)
 	}
-	tools := svc.ToolAPIFor(s.ID())
-	if !strings.Contains(tools.List(), w.WorkerID) {
-		t.Fatalf("list should include the worker: %q", tools.List())
+	api := svc.ToolAPIFor(s.ID())
+	if !strings.Contains(api.List(), w.WorkerID) {
+		t.Fatalf("list should include the worker: %q", api.List())
 	}
-	if rec, _ := svc.Get(w.WorkerID); rec == nil || rec.NoteVer != 0 {
-		t.Fatalf("the 公约 version should stay untouched: %+v", rec)
+	if rec, _ := svc.Get(w.WorkerID); rec == nil || rec.Name != "api" {
+		t.Fatalf("the worker row is wrong: %+v", rec)
 	}
 }
 
@@ -448,16 +378,6 @@ func TestWorkerMembershipOnRestart(t *testing.T) {
 	if _, err := svc.Join(s.ID(), w.WorkerID); err != nil {
 		t.Fatalf("Join: %v", err)
 	}
-	if _, err := svc.WriteNote(w.WorkerID, "第一条约定"); err != nil {
-		t.Fatalf("WriteNote: %v", err)
-	}
-	held := []provider.Message{
-		{Role: "user", Content: "干活"},
-		{Role: "tool", Content: svc.ToolAPIFor(s.ID()).Join(w.WorkerID)},
-	}
-	if n := s.WorkerNotice(held); n.GetText() != "" {
-		t.Fatalf("the join should have consumed v1: %q", n.GetText())
-	}
 	if err := mgr.Close(); err != nil {
 		t.Fatalf("Close manager: %v", err)
 	}
@@ -477,14 +397,8 @@ func TestWorkerMembershipOnRestart(t *testing.T) {
 	if id, name, dir := loaded.WorkerSnapshot(); id != w.WorkerID || name != "notes" || dir != w.WorkDir {
 		t.Fatalf("reloaded membership = %q %q %q, want %q notes %q", id, name, dir, w.WorkerID, w.WorkDir)
 	}
-	if n := loaded.WorkerNotice(held); n.GetText() != "" {
-		t.Fatalf("a reloaded session re-sent a consumed 公约: %q", n.GetText())
-	}
-	if _, err := svc2.WriteNote(w.WorkerID, "第二条约定"); err != nil {
-		t.Fatalf("WriteNote: %v", err)
-	}
-	if n := loaded.WorkerNotice(held); !strings.Contains(n.GetText(), "第二条约定") {
-		t.Fatalf("a reloaded session did not get the update: %q", n.GetText())
+	if rec, err := svc2.Get(w.WorkerID); err != nil || rec == nil || rec.Summary != "笔记" {
+		t.Fatalf("reloaded worker row = %+v %v", rec, err)
 	}
 }
 
@@ -524,13 +438,31 @@ func TestWorkerNameValidation(t *testing.T) {
 	}
 }
 
-func TestMigrateLegacyWorkerNoteIntoRow(t *testing.T) {
+func TestPurgeLegacyWorkerNotes(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "agent.db")
 	store, err := NewSessionStore(dbPath)
 	if err != nil {
 		t.Fatalf("NewSessionStore: %v", err)
 	}
 	defer store.Close()
+	cols := func() map[string]bool {
+		t.Helper()
+		rows, err := store.db.FetchAll("PRAGMA table_info(workers)")
+		if err != nil {
+			t.Fatalf("table_info: %v", err)
+		}
+		have := map[string]bool{}
+		for _, row := range rows {
+			have[asString(row["name"])] = true
+		}
+		return have
+	}
+	fresh := cols()
+	for _, banned := range []string{"note", "note_ver", "note_path"} {
+		if fresh[banned] {
+			t.Fatalf("fresh workers table should not create %q", banned)
+		}
+	}
 	dir := t.TempDir()
 	notePath := filepath.Join(dir, "worker.md")
 	if err := os.WriteFile(notePath, []byte("# 老 worker · 工作公约\n\n产物放 dist/\n"), 0644); err != nil {
@@ -543,6 +475,8 @@ func TestMigrateLegacyWorkerNoteIntoRow(t *testing.T) {
 			name TEXT NOT NULL,
 			summary TEXT NOT NULL DEFAULT '',
 			work_dir TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT '',
+			note_ver INTEGER NOT NULL DEFAULT 0,
 			note_path TEXT NOT NULL DEFAULT '',
 			builtin INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT,
@@ -553,26 +487,30 @@ func TestMigrateLegacyWorkerNoteIntoRow(t *testing.T) {
 		}
 	}
 	if _, err := store.db.Execute(
-		`INSERT INTO workers (worker_id, name, summary, work_dir, note_path, builtin, created_at, updated_at)
-		 VALUES ('w-old', '老 worker', '旧摘要', ?, ?, 0, '', '')`, dir, notePath); err != nil {
+		`INSERT INTO workers (worker_id, name, summary, work_dir, note, note_ver, note_path, builtin, created_at, updated_at)
+		 VALUES ('w-old', '老 worker', '旧摘要', ?, '旧公约全文', 3, ?, 0, '', '')`, dir, notePath); err != nil {
 		t.Fatalf("insert legacy row: %v", err)
 	}
 
-	store.migrateWorkerNote()
+	store.purgeLegacyWorkerNotes()
 
+	row, err := store.db.FetchOne("SELECT note, note_ver, note_path FROM workers WHERE worker_id = 'w-old'")
+	if err != nil || row == nil {
+		t.Fatalf("read legacy row: %+v %v", row, err)
+	}
+	if asString(row["note"]) != "" || asInt(row["note_ver"]) != 0 || asString(row["note_path"]) != "" {
+		t.Fatalf("legacy worker note data survived cleanup: %+v", row)
+	}
+	if fi, err := os.Stat(notePath); err != nil || fi.IsDir() {
+		t.Fatalf("cleanup must not delete legacy note files: %v", err)
+	}
 	rec, err := store.GetWorker("w-old")
-	if err != nil || rec == nil {
-		t.Fatalf("GetWorker: %+v %v", rec, err)
+	if err != nil || rec == nil || rec.Name != "老 worker" || rec.Summary != "旧摘要" || rec.WorkDir != dir {
+		t.Fatalf("worker row was damaged by cleanup: %+v %v", rec, err)
 	}
-	if !strings.Contains(rec.Note, "产物放 dist/") {
-		t.Fatalf("the legacy file was not imported: %q", rec.Note)
-	}
-	if rec.NoteVer != 1 {
-		t.Fatalf("imported 公约 version = %d, want 1", rec.NoteVer)
-	}
-	store.migrateWorkerNote()
-	if rec, err := store.GetWorker("w-old"); err != nil || rec == nil || rec.NoteVer != 1 {
-		t.Fatalf("re-running the migration changed the version: %+v %v", rec, err)
+	store.purgeLegacyWorkerNotes()
+	if row, err := store.db.FetchOne("SELECT note, note_ver, note_path FROM workers WHERE worker_id = 'w-old'"); err != nil || row == nil || asString(row["note"]) != "" || asInt(row["note_ver"]) != 0 || asString(row["note_path"]) != "" {
+		t.Fatalf("re-running cleanup changed the row: %+v %v", row, err)
 	}
 }
 
@@ -586,10 +524,6 @@ func TestWorkerNoticeOncePerRun(t *testing.T) {
 	if _, err := svc.Join(s.ID(), w.WorkerID); err != nil {
 		t.Fatalf("Join: %v", err)
 	}
-	if _, err := svc.WriteNote(w.WorkerID, "约定:跑分统一用 bench.py"); err != nil {
-		t.Fatalf("WriteNote: %v", err)
-	}
-
 	var requests int64
 	ts := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		n := atomic.AddInt64(&requests, 1)
@@ -615,7 +549,6 @@ func TestWorkerNoticeOncePerRun(t *testing.T) {
 	reg.Register(&probeTool{})
 	loop := NewAgentLoop(client, 5, reg, nil, nil, nil, nil, nil)
 	loop.compactionOn = false
-	loop.SetWorkerNotice(s.WorkerNotice)
 
 	res, err := loop.Run(context.Background(), "SYS", "干活", nil)
 	if err != nil {
@@ -625,18 +558,8 @@ func TestWorkerNoticeOncePerRun(t *testing.T) {
 	if calls < 3 {
 		t.Fatalf("the fake model answered %d requests; this test needs a multi-turn task", calls)
 	}
-	if n := countWorkerNotices(res.Messages); n != 1 {
-		t.Fatalf("a %d-request task carried %d notices, want exactly 1", calls, n)
-	}
-	at := -1
-	for i, m := range res.Messages {
-		if IsWorkerNotice(m) {
-			at = i
-			break
-		}
-	}
-	if at < 1 || res.Messages[at-1].Role != "user" {
-		t.Fatalf("the notice is not the message right after the user turn: %+v", res.Messages)
+	if n := countWorkerNotices(res.Messages); n != 0 {
+		t.Fatalf("a %d-request task injected %d worker notices, want 0", calls, n)
 	}
 }
 

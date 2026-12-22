@@ -1,10 +1,8 @@
 package session
 
-
 import (
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/user/mini_code/util"
@@ -26,17 +24,14 @@ const (
 func IsReservedWorker(workerID string) bool { return workerID == WorkerOtherID }
 
 type WorkerRecord struct {
-	WorkerID string `json:"worker_id"`
-	Name     string `json:"name"`
-	Summary string `json:"summary"`
-	WorkDir string `json:"work_dir"`
-	Note    string `json:"note"`
-	NoteVer int    `json:"note_ver"`
-	Builtin bool   `json:"builtin"`
-	NotePath  string `json:"-"`
+	WorkerID  string `json:"worker_id"`
+	Name      string `json:"name"`
+	Summary   string `json:"summary"`
+	WorkDir   string `json:"work_dir"`
+	Builtin   bool   `json:"builtin"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
-	Sessions int `json:"sessions"`
+	Sessions  int    `json:"sessions"`
 }
 
 func (s *SessionStore) initWorkers() {
@@ -45,14 +40,12 @@ func (s *SessionStore) initWorkers() {
 		name TEXT NOT NULL,
 		summary TEXT NOT NULL DEFAULT '',
 		work_dir TEXT NOT NULL DEFAULT '',
-		note TEXT NOT NULL DEFAULT '',
-		note_ver INTEGER NOT NULL DEFAULT 0,
 		builtin INTEGER NOT NULL DEFAULT 0,
 		created_at TEXT,
 		updated_at TEXT
 	)`)
 	s.migrateWorkerID()
-	s.migrateWorkerNote()
+	s.purgeLegacyWorkerNotes()
 	s.migrateArchivedToWorker()
 	s.ensureOtherWorker()
 	s.refileRootlessSessions()
@@ -77,7 +70,7 @@ func (s *SessionStore) ensureOtherWorker() {
 	}
 	now := time.Now().Format(time.RFC3339)
 	if _, err := s.db.Execute(
-		"INSERT INTO workers (worker_id, name, summary, work_dir, note, note_ver, builtin, created_at, updated_at) VALUES (?, ?, '', '', '', 0, 0, ?, ?)",
+		"INSERT INTO workers (worker_id, name, summary, work_dir, builtin, created_at, updated_at) VALUES (?, ?, '', '', 0, ?, ?)",
 		WorkerOtherID, WorkerOtherName, now, now); err == nil {
 		slog.Info("seeded the fixed 其他 worker", "worker", WorkerOtherID)
 	}
@@ -94,9 +87,9 @@ func (s *SessionStore) countWorkers() (int, error) {
 	return asInt(row["n"]), nil
 }
 
-const workerCols = "worker_id, name, summary, work_dir, note, note_ver, builtin, created_at, updated_at"
+const workerCols = "worker_id, name, summary, work_dir, builtin, created_at, updated_at"
 
-func (s *SessionStore) migrateWorkerNote() {
+func (s *SessionStore) purgeLegacyWorkerNotes() {
 	rows, err := s.db.FetchAll("PRAGMA table_info(workers)")
 	if err != nil {
 		return
@@ -105,25 +98,14 @@ func (s *SessionStore) migrateWorkerNote() {
 	for _, row := range rows {
 		have[fmt.Sprint(row["name"])] = true
 	}
-	if !have["note"] {
-		s.db.Execute("ALTER TABLE workers ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+	if have["note"] {
+		s.db.Execute("UPDATE workers SET note = '' WHERE COALESCE(note, '') <> ''")
 	}
-	if !have["note_ver"] {
-		s.db.Execute("ALTER TABLE workers ADD COLUMN note_ver INTEGER NOT NULL DEFAULT 0")
+	if have["note_ver"] {
+		s.db.Execute("UPDATE workers SET note_ver = 0 WHERE COALESCE(note_ver, 0) <> 0")
 	}
-	if !have["note_path"] {
-		return
-	}
-	legacy, err := s.db.FetchAll("SELECT worker_id, note, note_path FROM workers WHERE COALESCE(note_path, '') <> '' AND COALESCE(note, '') = ''")
-	if err != nil {
-		return
-	}
-	for _, row := range legacy {
-		note, err := readWorkerNote(asString(row["note_path"]))
-		if err != nil || strings.TrimSpace(note) == "" {
-			continue
-		}
-		s.db.Execute("UPDATE workers SET note = ?, note_ver = 1 WHERE worker_id = ?", note, asString(row["worker_id"]))
+	if have["note_path"] {
+		s.db.Execute("UPDATE workers SET note_path = '' WHERE COALESCE(note_path, '') <> ''")
 	}
 }
 
@@ -152,7 +134,7 @@ func (s *SessionStore) migrateArchivedToWorker() {
 	if existing, _ := s.db.FetchOne("SELECT worker_id FROM workers WHERE worker_id = ?", WorkerArchivedID); existing == nil {
 		now := time.Now().Format(time.RFC3339)
 		s.db.Execute(
-			"INSERT INTO workers (worker_id, name, summary, work_dir, note, note_ver, builtin, created_at, updated_at) VALUES (?, ?, '', '', '', 0, 1, ?, ?)",
+			"INSERT INTO workers (worker_id, name, summary, work_dir, builtin, created_at, updated_at) VALUES (?, ?, '', '', 1, ?, ?)",
 			WorkerArchivedID, WorkerArchivedName, now, now)
 	}
 	s.db.Execute("UPDATE sessions SET worker_id = ? WHERE "+where, WorkerArchivedID)
@@ -164,11 +146,10 @@ func (s *SessionStore) ensureArchivedBucket() error {
 	}
 	now := time.Now().Format(time.RFC3339)
 	_, err := s.db.Execute(
-		"INSERT INTO workers (worker_id, name, summary, work_dir, note, note_ver, builtin, created_at, updated_at) VALUES (?, ?, '', '', '', 0, 1, ?, ?)",
+		"INSERT INTO workers (worker_id, name, summary, work_dir, builtin, created_at, updated_at) VALUES (?, ?, '', '', 1, ?, ?)",
 		WorkerArchivedID, WorkerArchivedName, now, now)
 	return err
 }
-
 
 func (s *SessionStore) CreateWorker(rec *WorkerRecord) error {
 	if rec.WorkerID == "" {
@@ -177,9 +158,9 @@ func (s *SessionStore) CreateWorker(rec *WorkerRecord) error {
 	now := time.Now().Format(time.RFC3339)
 	rec.CreatedAt, rec.UpdatedAt = now, now
 	_, err := s.db.Execute(
-		`INSERT INTO workers (worker_id, name, summary, work_dir, note, note_ver, builtin, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		rec.WorkerID, rec.Name, rec.Summary, rec.WorkDir, rec.Note, rec.NoteVer, boolInt(rec.Builtin), rec.CreatedAt, rec.UpdatedAt)
+		`INSERT INTO workers (worker_id, name, summary, work_dir, builtin, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		rec.WorkerID, rec.Name, rec.Summary, rec.WorkDir, boolInt(rec.Builtin), rec.CreatedAt, rec.UpdatedAt)
 	return err
 }
 
@@ -238,13 +219,6 @@ func (s *SessionStore) UpdateWorker(rec *WorkerRecord) error {
 	return err
 }
 
-func (s *SessionStore) UpdateWorkerNote(workerID, note string, ver int) error {
-	now := time.Now().Format(time.RFC3339)
-	_, err := s.db.Execute("UPDATE workers SET note = ?, note_ver = ?, updated_at = ? WHERE worker_id = ?",
-		note, ver, now, workerID)
-	return err
-}
-
 func (s *SessionStore) DeleteWorker(workerID string) error {
 	_, err := s.db.Execute("DELETE FROM workers WHERE worker_id = ?", workerID)
 	return err
@@ -283,8 +257,6 @@ func workerFromRow(row map[string]interface{}) *WorkerRecord {
 		Name:      asString(row["name"]),
 		Summary:   asString(row["summary"]),
 		WorkDir:   asString(row["work_dir"]),
-		Note:      asString(row["note"]),
-		NoteVer:   asInt(row["note_ver"]),
 		Builtin:   asInt(row["builtin"]) != 0,
 		CreatedAt: asString(row["created_at"]),
 		UpdatedAt: asString(row["updated_at"]),

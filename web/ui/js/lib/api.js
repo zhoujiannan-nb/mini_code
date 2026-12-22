@@ -43,7 +43,6 @@ export const ROUTES = Object.freeze({
   approval: (id) => "/api/approvals/" + encodeURIComponent(id) + "/decision",
   workers: "/api/workers",
   worker: (id) => "/api/workers/" + encodeURIComponent(id),
-  workerNote: (id) => "/api/workers/" + encodeURIComponent(id) + "/note",
   jobs: (id) => "/api/sessions/" + encodeURIComponent(id) + "/jobs",
   jobOutput: (id, job) => "/api/sessions/" + encodeURIComponent(id) + "/jobs/output?job=" + encodeURIComponent(job),
   jobKill: (id) => "/api/sessions/" + encodeURIComponent(id) + "/jobs/kill",

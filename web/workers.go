@@ -8,7 +8,6 @@ import (
 	"github.com/user/mini_code/session"
 )
 
-
 func (s *server) workerService() *session.WorkerService {
 	m := s.be.Mgr()
 	if m == nil {
@@ -18,12 +17,11 @@ func (s *server) workerService() *session.WorkerService {
 }
 
 type workerView struct {
-	WorkerID string `json:"worker_id"`
-	Name     string `json:"name"`
-	Summary  string `json:"summary"`
-	WorkDir  string `json:"work_dir"`
-	NoteVer  int    `json:"note_ver"`
-	Builtin  bool   `json:"builtin"`
+	WorkerID  string `json:"worker_id"`
+	Name      string `json:"name"`
+	Summary   string `json:"summary"`
+	WorkDir   string `json:"work_dir"`
+	Builtin   bool   `json:"builtin"`
 	Reserved  bool   `json:"reserved"`
 	Sessions  int    `json:"sessions"`
 	Active    int    `json:"active"`
@@ -50,7 +48,6 @@ func (s *server) handleWorkersList(w http.ResponseWriter, r *http.Request) {
 			Name:      rec.Name,
 			Summary:   rec.Summary,
 			WorkDir:   rec.WorkDir,
-			NoteVer:   rec.NoteVer,
 			Builtin:   rec.Builtin,
 			Reserved:  session.IsReservedWorker(rec.WorkerID),
 			Sessions:  rec.Sessions,
@@ -65,7 +62,7 @@ func (s *server) handleWorkersList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"workers": out,
+		"workers":           out,
 		"unassigned":        len(unassigned),
 		"unassigned_active": tally[session.WorkerUnassignedID],
 	})
@@ -130,7 +127,6 @@ func (s *server) handleWorkersCreate(w http.ResponseWriter, r *http.Request) {
 		"name":      rec.Name,
 		"summary":   rec.Summary,
 		"work_dir":  rec.WorkDir,
-		"note_ver":  rec.NoteVer,
 	})
 }
 
@@ -199,50 +195,3 @@ func (s *server) handleWorkersDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"worker_id": id, "deleted_sessions": n})
 }
-
-func (s *server) handleWorkersNoteGet(w http.ResponseWriter, r *http.Request) {
-	wsvc := s.workerService()
-	if wsvc == nil {
-		writeErr(w, http.StatusServiceUnavailable, "worker 功能未启用")
-		return
-	}
-	id := r.PathValue("id")
-	rec, err := wsvc.Get(id)
-	if err != nil || rec == nil {
-		writeErr(w, http.StatusNotFound, "worker not found: "+id)
-		return
-	}
-	content, ver, err := wsvc.ReadNote(id)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"worker_id": rec.WorkerID,
-		"ver":       ver,
-		"content":   content,
-	})
-}
-
-func (s *server) handleWorkersNoteWrite(w http.ResponseWriter, r *http.Request) {
-	wsvc := s.workerService()
-	if wsvc == nil {
-		writeErr(w, http.StatusServiceUnavailable, "worker 功能未启用")
-		return
-	}
-	id := r.PathValue("id")
-	var req struct {
-		Content string `json:"content"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	ver, err := wsvc.WriteNote(id, req.Content)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"worker_id": id, "ver": ver, "status": "saved"})
-}
-

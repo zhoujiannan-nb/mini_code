@@ -10,7 +10,7 @@ test("messages: 九类注入 notice 各有中文标签,未知类型落到「系�
   assert.deepEqual(Object.keys(NOTICE_LABELS).sort(), [
     "compact", "goal", "job", "persist", "retry", "steer", "subagent", "summary", "worker",
   ]);
-  assert.equal(noticeOf("worker", "x").label, "工作区公约");
+  assert.equal(noticeOf("worker", "x").label, "历史工作区提示");
   assert.equal(noticeOf("subagent", "x").label, "子代理回执");
   assert.equal(noticeOf("job", "x").label, "后台命令回执");
   assert.equal(noticeOf("steer", "x").label, "继续守卫轻推");
@@ -77,12 +77,12 @@ test("messages: 历史分组 — user 是任务边界,assistant 吸收之前的�
 test("messages: 历史里的注入 user 轮画成 notice,不冒充用户", () => {
   const rows = historyRows([
     { role: "user", content: "我是用户", notice: "" },
-    { role: "user", content: "公约正文", notice: "worker" },
+    { role: "user", content: "旧工作区提示正文", notice: "worker" },
   ]);
   assert.equal(rows[0].kind, "user");
   assert.equal(rows[1].kind, "notice");
   assert.equal(rows[1].notice, "worker");
-  assert.equal(noticeOf(rows[1].notice, rows[1].text).label, "工作区公约");
+  assert.equal(noticeOf(rows[1].notice, rows[1].text).label, "历史工作区提示");
 });
 
 test("messages: 工具回执按名字配对,并行同名调用各拿各的,配不上才独立成步", () => {

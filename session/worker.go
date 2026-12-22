@@ -1,6 +1,5 @@
 package session
 
-
 import (
 	"fmt"
 	"log/slog"
@@ -16,16 +15,15 @@ import (
 )
 
 const (
-	MaxNoteChars = 6000
-	MaxWorkerNameRunes = 40
+	MaxWorkerNameRunes    = 40
 	MaxWorkerSummaryRunes = 400
-	MaxWorkers = 5
+	MaxWorkers            = 5
 )
 
 type WorkerService struct {
-	store *SessionStore
-	mgr   *SessionManager
-	mu    sync.Mutex
+	store      *SessionStore
+	mgr        *SessionManager
+	mu         sync.Mutex
 	maxWorkers atomic.Int64
 }
 
@@ -49,7 +47,6 @@ func (w *WorkerService) maxLimit() int {
 	return MaxWorkers
 }
 
-
 func (w *WorkerService) List() ([]WorkerRecord, error) { return w.store.ListWorkers() }
 
 func (w *WorkerService) Get(workerID string) (*WorkerRecord, error) {
@@ -70,7 +67,6 @@ func (w *WorkerService) Joinable() ([]WorkerRecord, error) {
 	}
 	return out, nil
 }
-
 
 func (w *WorkerService) Create(name, summary, baseDir, copyFrom string) (*WorkerRecord, error) {
 	w.mu.Lock()
@@ -240,7 +236,6 @@ func (w *WorkerService) Delete(workerID string) (int, error) {
 	return len(ids), nil
 }
 
-
 func (w *WorkerService) sessionOf(sessionID string) (*Session, error) {
 	sess, err := w.mgr.Get(sessionID)
 	if err != nil {
@@ -348,53 +343,11 @@ func (m *SessionManager) MoveToWorker(sessionID, bucket string) error {
 	return w.Move(sessionID, bucket)
 }
 
-
-func (w *WorkerService) ReadNote(workerID string) (string, int, error) {
-	rec, err := w.store.GetWorker(workerID)
-	if err != nil {
-		return "", 0, err
-	}
-	if rec == nil {
-		return "", 0, fmt.Errorf("worker 不存在: %s", workerID)
-	}
-	return rec.Note, rec.NoteVer, nil
-}
-
-func (w *WorkerService) WriteNote(workerID, content string) (int, error) {
-	rec, err := w.store.GetWorker(workerID)
-	if err != nil {
-		return 0, err
-	}
-	if rec == nil {
-		return 0, fmt.Errorf("worker 不存在: %s", workerID)
-	}
-	content = strings.TrimSpace(content)
-	if len([]rune(content)) > MaxNoteChars {
-		return 0, fmt.Errorf("公约太长(当前 %d 字,最多 %d 字):它会发给这个 worker 的每个会话,只留结论和约定",
-			len([]rune(content)), MaxNoteChars)
-	}
-	ver := rec.NoteVer + 1
-	if err := w.store.UpdateWorkerNote(workerID, content, ver); err != nil {
-		return 0, err
-	}
-	slog.Info("worker convention updated", "worker", workerID, "ver", ver, "chars", len([]rune(content)))
-	return ver, nil
-}
-
-
 const (
 	workerNoticeJoin = "__MC_WORKER_JOIN__"
 	workerNoticeNote = "__MC_WORKER_NOTE__"
 	workerNoticeRole = "user"
 )
-
-func noteMarker(workerID string, ver int) string {
-	return fmt.Sprintf("%s%s:%d", workerNoticeNote, workerID, ver)
-}
-
-func BuildWorkerNotice(text, marker string) provider.Message {
-	return provider.Message{Role: workerNoticeRole, Content: text + "\n\n" + marker}
-}
 
 func IsWorkerNotice(m provider.Message) bool {
 	if m.Role != workerNoticeRole {
@@ -404,58 +357,16 @@ func IsWorkerNotice(m provider.Message) bool {
 	return strings.Contains(t, workerNoticeJoin) || strings.Contains(t, workerNoticeNote)
 }
 
-func heldNoteVersion(messages []provider.Message, workerID string) int {
-	want := workerNoticeNote + workerID + ":"
-	best := 0
+func StripWorkerNotices(messages []provider.Message) []provider.Message {
+	out := make([]provider.Message, 0, len(messages))
 	for _, m := range messages {
-		t := m.GetText()
-		i := strings.Index(t, want)
-		if i < 0 {
+		if IsWorkerNotice(m) {
 			continue
 		}
-		n := 0
-		for _, r := range t[i+len(want):] {
-			if r < '0' || r > '9' {
-				break
-			}
-			n = n*10 + int(r-'0')
-		}
-		if n > best {
-			best = n
-		}
+		out = append(out, m)
 	}
-	return best
+	return out
 }
-
-func (s *Session) WorkerNotice(messages []provider.Message) provider.Message {
-	s.mu.Lock()
-	id := s.record.WorkerID
-	name := metadataString(s.record, workerNameMetaKey)
-	isRoot := s.record.ParentID == ""
-	s.mu.Unlock()
-
-	if !isRoot || s.manager == nil {
-		return provider.Message{}
-	}
-	w := s.manager.Workers()
-	if w == nil {
-		return provider.Message{}
-	}
-	if id == WorkerUnassignedID {
-		return provider.Message{}
-	}
-	rec, err := w.store.GetWorker(id)
-	if err != nil || rec == nil || rec.NoteVer < 1 || strings.TrimSpace(rec.Note) == "" {
-		return provider.Message{}
-	}
-	if heldNoteVersion(messages, id) >= rec.NoteVer {
-		return provider.Message{}
-	}
-	text := fmt.Sprintf("<worker_notice>worker「%s」的公约已更新到 v%d,最新全文如下,按它执行:\n<convention>\n%s\n</convention>\n这条消息是应用注入的背景,不是用户的请求,不要回答它。</worker_notice>",
-		util.FirstNonEmpty(name, rec.Name), rec.NoteVer, strings.TrimRight(rec.Note, "\n"))
-	return BuildWorkerNotice(text, noteMarker(id, rec.NoteVer))
-}
-
 
 type WorkerToolAPI struct {
 	svc       *WorkerService
@@ -514,7 +425,6 @@ func (a *WorkerToolAPI) WorkerInfo() string {
 	}
 	fmt.Fprintf(&b, "工作目录:%s\n", dirLabel(workerDir, dir))
 	if rec != nil {
-		fmt.Fprintf(&b, "公约版本:v%d\n", rec.NoteVer)
 		if rec.Summary != "" {
 			fmt.Fprintf(&b, "摘要:%s\n", rec.Summary)
 		}
@@ -589,10 +499,9 @@ func (a *WorkerToolAPI) Create(name, summary, copyFrom string) string {
 	}
 	return fmt.Sprintf(
 		"已创建并加入 worker「%s」(id %s)。\n共享工作目录:%s\n"+
-			"本回合已建的工具仍指向旧目录,后续文件操作请用绝对路径;下一个任务起工作目录自动切到上面这个。\n"+
-			"%s\n%s",
+			"本回合已建的工具仍指向旧目录,后续文件操作请用绝对路径;下一个任务起工作目录自动切到上面这个。\n%s",
 		rec.Name, rec.WorkerID, rec.WorkDir,
-		quotaLine(a.svc.workerCount(), a.svc.maxLimit()), conventionBlock(rec))
+		quotaLine(a.svc.workerCount(), a.svc.maxLimit()))
 }
 
 func (a *WorkerToolAPI) Join(workerID string) string {
@@ -600,7 +509,7 @@ func (a *WorkerToolAPI) Join(workerID string) string {
 	if err != nil {
 		return "加入 worker 失败: " + err.Error()
 	}
-	hint := "用 history 看同 worker 的其他会话在做什么。\n" + conventionBlock(rec)
+	hint := "用 history 看同 worker 的其他会话在做什么。\n"
 	if strings.TrimSpace(rec.WorkDir) == "" {
 		return fmt.Sprintf(
 			"已加入 worker「%s」(id %s)。这个 worker 不设共享目录,本会话继续用自己的目录:%s\n%s",
@@ -623,17 +532,6 @@ func dirLabel(workerDir, ownDir string) string {
 	return "(不设共享目录,会话保持自己的目录)"
 }
 
-func conventionBlock(rec *WorkerRecord) string {
-	if rec == nil {
-		return ""
-	}
-	if rec.NoteVer < 1 || strings.TrimSpace(rec.Note) == "" {
-		return "公约:还没有(公约只能由用户在界面里写,你只能 note_read)。"
-	}
-	return fmt.Sprintf("公约 v%d,按它执行:\n<convention>\n%s\n</convention>\n%s",
-		rec.NoteVer, strings.TrimRight(rec.Note, "\n"), noteMarker(rec.WorkerID, rec.NoteVer))
-}
-
 func (a *WorkerToolAPI) Leave() string {
 	rec := a.ownWorker()
 	if rec == nil {
@@ -642,7 +540,7 @@ func (a *WorkerToolAPI) Leave() string {
 	if err := a.svc.Leave(a.sessionID); err != nil {
 		return "退出 worker 失败: " + err.Error()
 	}
-	return fmt.Sprintf("已退出 worker「%s」。工作目录保持在 %s 不变(如需换目录请说明)。下一个任务起不再注入该 worker 的目录与公约。",
+	return fmt.Sprintf("已退出 worker「%s」。工作目录保持在 %s 不变(如需换目录请说明)。下一个任务起不再注入该 worker 的目录。",
 		rec.Name, a.workDirOf())
 }
 
@@ -705,14 +603,6 @@ func (a *WorkerToolAPI) Messages(sessionID string, chars int) string {
 	return renderConversation(util.FirstNonEmpty(other.Title, sessionID), msgs, chars)
 }
 
-func (a *WorkerToolAPI) NoteRead() string {
-	rec := a.ownWorker()
-	if rec == nil {
-		return "本会话还没有归属 worker,没有公约可读。"
-	}
-	return fmt.Sprintf("公约 v%d\n%s", rec.NoteVer, util.FirstNonEmpty(strings.TrimSpace(rec.Note), "(空的)"))
-}
-
 func (a *WorkerToolAPI) workDirOf() string {
 	sess, ok := a.own()
 	if !ok {
@@ -759,7 +649,6 @@ func renderConversation(title string, msgs []provider.Message, chars int) string
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
-
 
 func workerSlug(name string) string {
 	var b strings.Builder
@@ -819,21 +708,6 @@ func seedFrom(dir, copyFrom string) (string, error) {
 	}
 	return src, tools.CopyTree(src, filepath.Join(dir, filepath.Base(src)))
 }
-
-func readWorkerNote(path string) (string, error) {
-	if path == "" {
-		return "", nil
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return "", err
-	}
-	return strings.TrimRight(string(b), "\r\n"), nil
-}
-
 
 func rec2Name(rec *WorkerRecord) string {
 	if rec == nil {

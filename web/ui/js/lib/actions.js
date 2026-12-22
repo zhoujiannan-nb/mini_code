@@ -76,11 +76,22 @@ export function beginSessionsRefresh() {
 }
 
 export async function loadSessions(select, fresh) {
-  const bucket = workerBucketId();
   if (fresh) beginSessionsRefresh();
   let sessions;
   try {
-    sessions = await api(ROUTES.sessions(bucket));
+    const [visible, archived] = await Promise.all([
+      api(ROUTES.sessions("*")),
+      api(ROUTES.sessions(WK_ARCHIVED)).catch(() => []),
+    ]);
+    const seen = new Set();
+    sessions = [];
+    for (const list of [visible, archived]) {
+      for (const s of list || []) {
+        if (!s || !s.session_id || seen.has(s.session_id)) continue;
+        seen.add(s.session_id);
+        sessions.push(s);
+      }
+    }
   } catch (e) {
     if (fresh) setState({ sessionsLoading: false, sessionsError: (e && e.message) || String(e) });
     return;
@@ -236,15 +247,19 @@ export async function resyncRunning() {
 }
 
 export async function followSessionWorker(workerID) {
-  const id = workerID || WK_OTHER; 
-  if (id === workerBucketId() && (getState().workers || []).some((w) => w.worker_id === id)) return false;
-  await loadWorkers();
-  if (!(getState().workers || []).some((w) => w.worker_id === id)) return false; 
-  if (id === workerBucketId()) return false;
-  setState({ worker: id, workerMenuOpen: false });
+  const id = workerID || WK_OTHER;
+  if (!(getState().workers || []).some((w) => w.worker_id === id)) {
+    await loadWorkers();
+  }
+  const expand = (st) => Object.assign({}, st.expandedWorkers || {}, { [id]: true });
+  if (!(getState().workers || []).some((w) => w.worker_id === id)) {
+    setState((st) => ({ expandedWorkers: expand(st) }));
+    return false;
+  }
+  const same = id === workerBucketId();
+  setState((st) => same ? { expandedWorkers: expand(st) } : { worker: id, expandedWorkers: expand(st) });
   rememberWorker(id);
-  await loadSessions(null, true);
-  return true;
+  return !same;
 }
 
 export async function resyncSessionWorker(sid) {
@@ -257,16 +272,22 @@ export async function resyncSessionWorker(sid) {
   } catch (e) {  }
 }
 
+export function setWorkerGroupOpen(workerID, open) {
+  setState((st) => {
+    const expandedWorkers = Object.assign({}, st.expandedWorkers || {}, { [workerID]: !!open });
+    return open ? { expandedWorkers, worker: workerID } : { expandedWorkers };
+  });
+  if (open) rememberWorker(workerID);
+}
+
 export async function switchWorker(id) {
-  const changed = id !== workerBucketId();
-  setState({ worker: id, workerMenuOpen: false, selMode: false, selIds: [] });
+  setState((st) => ({
+    worker: id,
+    selMode: false,
+    selIds: [],
+    expandedWorkers: Object.assign({}, st.expandedWorkers || {}, { [id]: true }),
+  }));
   rememberWorker(id);
-  await loadSessions(null, true);
-  if (!changed) return;
-  const state = getState();
-  const first = (state.sessions || [])[0];
-  if (first) selectSession(first.session_id);
-  else resetToNew();
 }
 
 export function detachWorkerForNewSession() {
@@ -276,25 +297,26 @@ export function detachWorkerForNewSession() {
 }
 
 export async function createWorker() {
-  const name = (prompt("新建 Worker(工作大类):名称\n会在工作区里创建 worker-<名字> 目录(共享公约存在 worker 记录里)", "") || "").trim();
+  const name = (prompt("新建工作区:名称\n会在基础目录里创建 worker-<名字> 目录", "") || "").trim();
   if (!name) return;
-  const summary = (prompt("这个 worker 在做什么?(新会话判断归属时看这段)", "") || "").trim();
+  const summary = (prompt("这个工作区在做什么?(新会话判断归属时看这段)", "") || "").trim();
   try {
     const r = await api(ROUTES.workers, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, summary }),
     });
-    toast("已创建 worker:" + r.name, "ok");
+    toast("已创建:" + r.name, "ok");
     await loadWorkers();
     await switchWorker(r.worker_id);
+    resetToNew();
   } catch (err) { toast("创建失败:" + err.message, "err"); }
 }
 
 export async function editSummary(workerID) {
   const w = (getState().workers || []).find((x) => x.worker_id === workerID);
   const cur = w ? w.summary || "" : "";
-  const ans = prompt("Worker 摘要(会注入到判断归属的会话里,保持一两句)", cur);
+  const ans = prompt("工作区摘要(说明这个工作区在做什么,保持一两句)", cur);
   if (ans == null) return; 
   const s = ans.trim();
   if (s === cur) return;
@@ -312,7 +334,7 @@ export async function editSummary(workerID) {
 export async function renameWorker(workerID) {
   const w = (getState().workers || []).find((x) => x.worker_id === workerID);
   const cur = w ? w.name || "" : "";
-  const ans = prompt("Worker 改名。\n只改名字:共享目录的名字不动(会话、工具结果里已经写满了那条绝对路径),会话里显示的 worker 名字会一起更新。", cur);
+  const ans = prompt("工作区改名。\n只改名字:共享目录的名字不动(会话、工具结果里已经写满了那条绝对路径),会话里显示的工作区名字会一起更新。", cur);
   if (ans == null) return; 
   const name = ans.trim();
   if (!name || name === cur) return;
@@ -327,20 +349,14 @@ export async function renameWorker(workerID) {
   } catch (err) { toast("改名失败:" + err.message, "err"); }
 }
 
-const WK_DELETE_CONFIRM = "我确认删除工作区";
-
 export async function deleteWorker(workerID) {
   const state = getState();
   const w = (state.workers || []).find((x) => x.worker_id === workerID);
   const n = w ? w.sessions || 0 : 0;
-  const typed = (prompt(
-    "删除工作区「" + (w ? w.name : workerID) + "」会一并删掉里面的 " + n +
-    " 个会话(共享目录里的文件保留在磁盘)。\n要删请一字不差地输入:" + WK_DELETE_CONFIRM,
-    "") || "").trim();
-  if (typed !== WK_DELETE_CONFIRM) {
-    if (typed) toast("没删:确认语要一模一样(" + WK_DELETE_CONFIRM + ")", "err");
-    return;
-  }
+  if (!confirm(
+    "确定删除工作区「" + (w ? w.name : workerID) + "」?\n里面的 " + n +
+    " 个会话会一并删除(共享目录里的文件保留在磁盘)。"
+  )) return;
   const shown = (state.sessions || []).find((x) => x.session_id === state.current);
   try {
     const r = await api(ROUTES.worker(workerID), { method: "DELETE" });
@@ -356,39 +372,6 @@ export async function deleteWorker(workerID) {
     toast("删除失败:" + err.message, "err");
     await loadSessions(null, true);
   }
-}
-
-export async function openNoteEditor(workerID) {
-  let data;
-  try { data = await api(ROUTES.workerNote(workerID)); }
-  catch (e) { toast("读取公约失败:" + e.message, "err"); return; }
-  setState({
-    workerNote: {
-      id: workerID,
-      name: workerLabel(workerID),
-      ver: data.ver || 0,
-      content: data.content || "",
-    },
-  });
-}
-
-export function closeNoteEditor() {
-  setState({ workerNote: null });
-}
-
-export async function saveNote(content) {
-  const note = getState().workerNote;
-  if (!note) return;
-  try {
-    const r = await api(ROUTES.workerNote(note.id), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content }),
-    });
-    toast("公约已保存到 v" + (r.ver || 1), "ok");
-    setState({ workerNote: null });
-    await loadWorkers();
-  } catch (err) { toast("保存失败:" + err.message, "err"); }
 }
 
 let sendingTimer = null;
@@ -602,9 +585,10 @@ export async function bulkAction(action) {
   const st = getState();
   const ids = st.selIds.slice();
   if (!ids.length || st.bulkBusy) return;
-  const inArchived = workerBucketId() === WK_ARCHIVED;
+  const selected = ids.map((id) => (st.sessions || []).find((s) => s.session_id === id)).filter(Boolean);
+  const allArchived = selected.length === ids.length && selected.every((s) => s.worker_id === WK_ARCHIVED);
   if (action === "delete") {
-    if (!inArchived) {
+    if (!allArchived) {
       toast("只有已归档的会话才能删除;先批量归档,再到「已归档」里批量删除", "err");
       return;
     }

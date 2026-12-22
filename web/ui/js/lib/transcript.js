@@ -2,7 +2,7 @@ import { newKey } from "./keys.js";
 import { stepTag } from "./tools.js";
 
 export const NOTICE_LABELS = {
-  worker: "工作区公约",
+  worker: "历史工作区提示",
   subagent: "子代理回执",
   job: "后台命令回执",
   steer: "继续守卫轻推",

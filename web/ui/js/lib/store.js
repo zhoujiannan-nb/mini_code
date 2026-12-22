@@ -13,8 +13,8 @@ export const initialState = {
   bulkBusy: false,
   workers: [],
   worker: "",            
-  workerMenuOpen: false,
-  workerMenuAnchor: null, 
+  expandedWorkers: {},
+  workerCtxMenu: null,
   unassigned: 0,
   unassignedActive: 0,
   current: null,         
@@ -64,7 +64,6 @@ export const initialState = {
   settingsPage: "page-appearance",
   avatarOpen: false,
   composerSeed: null,    
-  workerNote: null,      
   pluginLogs: null,      
   currentRole: "",       
   superOwned: false,     
@@ -422,7 +421,8 @@ export function applyEvent(st, m) {
   if (m.kind === "status" && m.status === "session_created") {
     const sessions = st.sessions.slice();
     if (!sessions.some((s) => s.session_id === m.session_id)) {
-      sessions.unshift({ session_id: m.session_id, title: "新会话", status: "created", message_count: 0 });
+      const wid = m.worker_id || ((st.worker && st.worker !== "*") ? st.worker : "w-other");
+      sessions.unshift({ session_id: m.session_id, title: "新会话", status: "created", message_count: 0, worker_id: wid, updated_at: new Date().toISOString() });
     }
     let recentCreated = st.recentCreated;
     if (m.task_id) {

@@ -5,20 +5,20 @@ import { window, flush } from "./helpers/dom.mjs";
 import { setState, getState, initialState } from "../js/lib/store.js";
 import { openSessionFromNotify, markUIBooted } from "../js/lib/actions.js";
 
-function mockFetch() {
+function mockFetch(sessionWorker, workers) {
   const calls = [];
   globalThis.fetch = async (path) => {
     calls.push(String(path));
     let body = {};
     if (/\/api\/sessions\/[^/]+$/.test(String(path))) {
       body = {
-        session: { session_id: "s-notify", worker_id: "w-other", active: false, status: "completed", mode: "full", model: "", work_dir: "" },
+        session: { session_id: "s-notify", worker_id: sessionWorker || "w-other", active: false, status: "completed", mode: "full", model: "", work_dir: "" },
         messages: [],
         context_window: 0,
         tokens: 0,
       };
     } else if (String(path).startsWith("/api/workers")) {
-      body = { workers: [{ worker_id: "w-other", name: "其他", builtin: false, reserved: true }] };
+      body = { workers: workers || [{ worker_id: "w-other", name: "其他", builtin: false, reserved: true }] };
     } else if (String(path).startsWith("/api/sessions?")) {
       body = { sessions: [] };
     } else if (String(path).includes("/children")) {
@@ -43,6 +43,25 @@ test("启动前的通知跳转先挂起,markUIBooted 后落地", async () => {
   await flush();
   assert.equal(getState().current, "s-early", "boot 完成后跳到通知会话");
   assert.ok(calls.some((p) => p.includes("/api/sessions/s-early")));
+});
+
+test("通知跳转到其他工作区会话时展开目标分组", async () => {
+  const workers = [
+    { worker_id: "w-other", name: "其他", builtin: false, reserved: true },
+    { worker_id: "w-x", name: "项目线", builtin: false, reserved: false },
+  ];
+  setState(Object.assign({}, initialState, {
+    workers,
+    worker: "w-other",
+    expandedWorkers: {},
+  }));
+  markUIBooted();
+  mockFetch("w-x", workers);
+  window.__mcOpenSession("s-notify");
+  await flush();
+  assert.equal(getState().current, "s-notify");
+  assert.equal(getState().worker, "w-x");
+  assert.equal(getState().expandedWorkers["w-x"], true);
 });
 
 test("boot 后通知直达会话,空 id 忽略", async () => {

@@ -13,7 +13,6 @@ import {
 import { connectEvents, disconnectEvents } from "../lib/sse.js";
 import { bindMarkdownLinks } from "../lib/markdown.js";
 import { Sidebar } from "./Sidebar.js";
-import { WorkerMenu } from "./WorkerMenu.js";
 import { Topbar, ChatHead } from "./Topbar.js";
 import { Chat } from "./Chat.js";
 import { Composer } from "./Composer.js";
@@ -24,7 +23,7 @@ import { SuperFrame } from "./SuperPanel.js";
 import { Settings } from "./Settings.js";
 import { ApprovalModal } from "./panels/ApprovalModal.js";
 import { UserAvatarModal } from "./panels/UserAvatarModal.js";
-import { WorkerNoteModal, PluginLogsModal } from "./panels/NoteModal.js";
+import { PluginLogsModal } from "./panels/NoteModal.js";
 import { Toast } from "./Toast.js";
 
 const html = htm.bind(h);
@@ -65,8 +64,8 @@ export function App() {
     const onDocClick = (e) => {
       const st = getState();
       const t = e.target;
-      if (st.workerMenuOpen && !t.closest("#worker-menu") && !t.closest("#btn-wk-filter")) {
-        setState({ workerMenuOpen: false });
+      if (st.workerCtxMenu && !t.closest("#worker-ctx-menu")) {
+        setState({ workerCtxMenu: null });
       }
       if (st.tasksOpen && !t.closest("#tasks-panel") && !t.closest("#btn-tasks")) {
         setState({ tasksOpen: false });
@@ -91,6 +90,10 @@ export function App() {
     document.addEventListener("click", onDocClick);
 
     const onHotkey = (e) => {
+      if (e.key === "Escape" && getState().workerCtxMenu) {
+        setState({ workerCtxMenu: null });
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && String(e.key).toLowerCase() === "k") {
         e.preventDefault();
         detachWorkerForNewSession();
@@ -117,7 +120,6 @@ export function App() {
 
   return html`<${Fragment}>
     <${Sidebar} />
-    <${WorkerMenu} />
     <main>
       <${Topbar} />
       <section class="chat">
@@ -134,7 +136,6 @@ export function App() {
     <${UserAvatarModal} />
     <${Settings} />
     <${ApprovalModal} />
-    <${WorkerNoteModal} />
     <${PluginLogsModal} />
     <${Toast} />
   </${Fragment}>`;

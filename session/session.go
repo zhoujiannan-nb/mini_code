@@ -27,14 +27,14 @@ func NormalizeMode(m string) string {
 }
 
 type Session struct {
-	record          *SessionRecord
-	store           *SessionStore
-	client          *provider.ModelClient
-	agentCfg        *agent.AgentConfig
-	manager         *SessionManager
-	onToolCallStart func(name string, params map[string]interface{})
-	onToolCallEnd   func(name string, params map[string]interface{}, result string)
-	onToolOutput func(name string, chunk string)
+	record           *SessionRecord
+	store            *SessionStore
+	client           *provider.ModelClient
+	agentCfg         *agent.AgentConfig
+	manager          *SessionManager
+	onToolCallStart  func(name string, params map[string]interface{})
+	onToolCallEnd    func(name string, params map[string]interface{}, result string)
+	onToolOutput     func(name string, chunk string)
 	onToolArgs       func(name string, argsSoFar string)
 	onAssistantReply func(content string, reasoning string)
 	onContextUsage   func(tokens int)
@@ -487,9 +487,6 @@ func (s *Session) Prompt(ctx context.Context, goal string, images []string, maxT
 		loop.SetUserImages(images)
 	}
 	loop.SetInjections(s.DrainUserMessages)
-	if s.manager != nil && s.manager.Workers() != nil {
-		loop.SetWorkerNotice(s.WorkerNotice)
-	}
 	loop.SetContextState(ctxState)
 	loop.SetOnContextUsage(s.onContextUsage)
 	if s.onUsage != nil {
@@ -577,9 +574,9 @@ func (s *Session) updateStatus(status string) {
 }
 
 type SessionCallbacks struct {
-	OnToolStart func(name string, params map[string]interface{})
-	OnToolEnd   func(name string, params map[string]interface{}, result string)
-	OnToolOutput func(name string, chunk string)
+	OnToolStart    func(name string, params map[string]interface{})
+	OnToolEnd      func(name string, params map[string]interface{}, result string)
+	OnToolOutput   func(name string, chunk string)
 	OnToolArgs     func(name string, argsSoFar string)
 	OnReply        func(content string, reasoning string)
 	OnContextUsage func(tokens int)
@@ -612,8 +609,8 @@ type SessionManager struct {
 	workersMu sync.RWMutex
 	workers   *WorkerService
 
-	superMu          sync.RWMutex
-	superRegistrar   SuperRegistrar
+	superMu        sync.RWMutex
+	superRegistrar SuperRegistrar
 
 	deliverMu   sync.RWMutex
 	deliverHook func(sessionID, text string)
@@ -687,7 +684,6 @@ func NewDefaultSessionManager(client *provider.ModelClient) (*SessionManager, er
 		modes:        make(map[string]string),
 	}, nil
 }
-
 
 func (m *SessionManager) ModeOf(sessionID string) string {
 	m.modeMu.RLock()
@@ -768,7 +764,6 @@ func (m *SessionManager) SetReasoning(sessionID, thinking, effort string) error 
 	return nil
 }
 
-
 const MaxTitleLen = 60
 
 func (m *SessionManager) RenameSession(sessionID, title string) error {
@@ -802,7 +797,6 @@ func (m *SessionManager) RenameSession(sessionID, title string) error {
 	return nil
 }
 
-
 func (m *SessionManager) SetApprover(a Approver) {
 	m.approverMu.Lock()
 	m.approver = a
@@ -814,7 +808,6 @@ func (m *SessionManager) approverRef() Approver {
 	defer m.approverMu.RUnlock()
 	return m.approver
 }
-
 
 func (m *SessionManager) SetSubagents(s *SubagentService) {
 	m.subagentsMu.Lock()
@@ -828,7 +821,6 @@ func (m *SessionManager) Subagents() *SubagentService {
 	return m.subagents
 }
 
-
 func (m *SessionManager) SetWorkers(w *WorkerService) {
 	m.workersMu.Lock()
 	m.workers = w
@@ -840,7 +832,6 @@ func (m *SessionManager) Workers() *WorkerService {
 	defer m.workersMu.RUnlock()
 	return m.workers
 }
-
 
 type SuperRegistrar interface {
 	RegisterTools(reg *tools.ToolRegistry, sessionID string)
@@ -857,7 +848,6 @@ func (m *SessionManager) Super() SuperRegistrar {
 	defer m.superMu.RUnlock()
 	return m.superRegistrar
 }
-
 
 func (m *SessionManager) SetDeliverHook(fn func(sessionID, text string)) {
 	m.deliverMu.Lock()
@@ -908,7 +898,6 @@ func (m *SessionManager) DeliverToSession(sessionID, text string) error {
 	m.deliverIdle(sessionID, text)
 	return nil
 }
-
 
 func (m *SessionManager) InjectMessage(sessionID, text string) error {
 	s, err := m.Get(sessionID)

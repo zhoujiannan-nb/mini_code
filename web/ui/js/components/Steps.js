@@ -14,8 +14,24 @@ import { dispatch } from "../lib/store.js";
 import { phaseHeadline } from "../lib/phase.js";
 import { ThinkBox } from "./ThinkBox.js";
 import { TodoCard } from "./TodoCard.js";
+import { FlowLine } from "./FlowLine.js";
 
 const html = htm.bind(h);
+
+function liveFlowText(steps) {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const s = steps[i];
+    if (s.kind === "think") {
+      if (s.text) return s.text;
+      continue;
+    }
+    const live = s.phase === "run" || s.phase === "prep";
+    const preview = live ? toolLivePreview(s.name, s.args) : "";
+    const text = s.output || preview || s.result || s.args || "";
+    if (text) return String(text);
+  }
+  return "";
+}
 
 function StepView({ step, running, now }) {
   if (step.kind === "think") return html`<${ThinkBox} text=${step.text} />`;
@@ -122,6 +138,7 @@ export function LiveSteps({ steps, running, phase }) {
   const last = visible[visible.length - 1];
   const lastHint = last.kind === "think" ? "思考中" : String(last.name || "tool");
   const headline = phaseHeadline(phase);
+  const flow = liveFlowText(visible);
   return html`<div class="msg steps ms-live-wrap">
     <${AgentAvatar} cls="c-avatar" />
     <div class=${"m-card ms-live" + (open ? "" : " collapsed")}>
@@ -129,6 +146,7 @@ export function LiveSteps({ steps, running, phase }) {
         <span class="spin"></span>${headline}<span class="ms-live-n">${visible.length} 步</span>${parallel > 1
           ? html`<span class="ms-live-n">${parallel} 个并行</span>` : null}
         <span class="ms-last">最近 ${lastHint}</span>
+        ${open ? null : html`<${FlowLine} text=${flow} cls="ms-flow" />`}
         <span class="ms-hint">${open ? "收起" : "展开"}</span>
       </div>
       <div class="ms-live-body">

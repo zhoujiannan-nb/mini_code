@@ -48,17 +48,6 @@ func mustOK(t *testing.T, label string, code int, body string) {
 	}
 }
 
-func noteVer(t *testing.T, body string) int {
-	t.Helper()
-	var v struct {
-		Ver int `json:"ver"`
-	}
-	if err := json.Unmarshal([]byte(body), &v); err != nil {
-		t.Fatalf("decode %q: %v", body, err)
-	}
-	return v.Ver
-}
-
 func TestWorkersAPIEndToEnd(t *testing.T) {
 	be, srv := newTestWorkerBackend(t)
 	base := t.TempDir()
@@ -67,18 +56,17 @@ func TestWorkersAPIEndToEnd(t *testing.T) {
 		WorkerID string `json:"worker_id"`
 		Name     string `json:"name"`
 		WorkDir  string `json:"work_dir"`
-		NoteVer  int    `json:"note_ver"`
 	}
 	code, body := doJSON(t, "POST", srv.URL+"/api/workers", `{"name":"gpu-bench","summary":"显存与吞吐基准","base_dir":"`+jsonEscape(base)+`"}`)
 	mustOK(t, "POST /api/workers", code, body)
+	if strings.Contains(body, "note_ver") {
+		t.Fatalf("removed note_ver leaked into create response: %s", body)
+	}
 	if err := json.Unmarshal([]byte(body), &created); err != nil {
 		t.Fatalf("decode create: %v (%s)", err, body)
 	}
 	if created.WorkerID == "" || filepath.Dir(filepath.Clean(created.WorkDir)) != filepath.Clean(base) {
 		t.Fatalf("unexpected create result: %+v", created)
-	}
-	if created.NoteVer != 0 {
-		t.Fatalf("a new worker should start at 公约 v0, got %d", created.NoteVer)
 	}
 
 	sess, err := be.mgr.CreateSessionRecord("worker api", "build", t.TempDir(), nil)
@@ -116,8 +104,8 @@ func TestWorkersAPIEndToEnd(t *testing.T) {
 			Builtin  bool   `json:"builtin"`
 			Reserved bool   `json:"reserved"`
 		} `json:"workers"`
-		Unassigned        int `json:"unassigned"`
-		UnassignedActive  int `json:"unassigned_active"`
+		Unassigned       int `json:"unassigned"`
+		UnassignedActive int `json:"unassigned_active"`
 	}
 	workerReq(t, "GET", srv.URL+"/api/workers", "", &list)
 	var mine, other int
@@ -139,34 +127,21 @@ func TestWorkersAPIEndToEnd(t *testing.T) {
 		t.Fatalf("worker list wrong: %+v", list)
 	}
 
-	var note struct {
-		Content string `json:"content"`
-		Ver     int    `json:"ver"`
-	}
-	workerReq(t, "GET", srv.URL+"/api/workers/"+created.WorkerID+"/note", "", &note)
-	if note.Ver != 0 || strings.TrimSpace(note.Content) != "" {
-		t.Fatalf("a fresh worker should have an empty v0 公约: %+v", note)
-	}
 	code, body = doJSON(t, "POST", srv.URL+"/api/workers/"+created.WorkerID+"/note", `{"content":"统一用 bench.py 跑,结果写 results/"}`)
-	mustOK(t, "POST note", code, body)
-	if v := noteVer(t, body); v != 1 {
-		t.Fatalf("the first UI write should produce v1, got %d (%s)", v, body)
+	if code >= 200 && code < 300 {
+		t.Fatalf("removed worker note write endpoint still works: %d %s", code, body)
 	}
-	workerReq(t, "GET", srv.URL+"/api/workers/"+created.WorkerID+"/note", "", &note)
-	if note.Ver != 1 || !strings.Contains(note.Content, "results/") {
-		t.Fatalf("note write did not persist: %+v", note)
-	}
-
-	live, err := be.mgr.Get(id)
-	if err != nil || live == nil {
-		t.Fatalf("get session: %+v %v", live, err)
-	}
-	if n := live.WorkerNotice(nil); !strings.Contains(n.GetText(), "results/") || !strings.Contains(n.GetText(), "v1") {
-		t.Fatalf("the session was not told about the edited 公约: %q", n.GetText())
+	code, body = doJSON(t, "GET", srv.URL+"/api/workers/"+created.WorkerID+"/note", "")
+	if strings.HasPrefix(strings.TrimSpace(body), "{") {
+		t.Fatalf("removed worker note read endpoint still returns JSON: %d %s", code, body)
 	}
 
 	code, body = doJSON(t, "POST", srv.URL+"/api/workers/"+created.WorkerID+"/summary", `{"summary":"换成带宽测试"}`)
 	mustOK(t, "POST summary", code, body)
+	live, err := be.mgr.Get(id)
+	if err != nil || live == nil {
+		t.Fatalf("get session: %+v %v", live, err)
+	}
 
 	code, body = doJSON(t, "POST", srv.URL+"/api/workers/"+created.WorkerID+"/rename", `{"name":"带宽基准"}`)
 	mustOK(t, "POST rename", code, body)
@@ -233,10 +208,13 @@ func TestArchiveAPIIsTheWorkerBucket(t *testing.T) {
 	}
 }
 
-func TestWorkersAPIRejectsUnknownTargets(t *testing.T) {
+func TestRemovedWorkerNoteAndArchiveErrors(t *testing.T) {
 	_, srv := newTestWorkerBackend(t)
-	if code, body := doJSON(t, "POST", srv.URL+"/api/workers/nope/note", `{"content":"x"}`); code == http.StatusOK {
+	if code, body := doJSON(t, "POST", srv.URL+"/api/workers/nope/note", `{"content":"x"}`); code >= 200 && code < 300 {
 		t.Fatalf("note write on an unknown worker succeeded: %s", body)
+	}
+	if code, body := doJSON(t, "GET", srv.URL+"/api/workers/w-other/note", ""); strings.HasPrefix(strings.TrimSpace(body), "{") {
+		t.Fatalf("removed note read endpoint still returns JSON: %d %s", code, body)
 	}
 	if code, msg := doJSON(t, "POST", srv.URL+"/api/sessions/s-gone/archive", `{"archived":true}`); code != http.StatusNotFound {
 		t.Errorf("/api/sessions/s-gone/archive: status = %d (%s), want 404", code, msg)
@@ -280,7 +258,7 @@ const (
 	noticeNoteMarker = "__MC_WORKER_NOTE__"
 )
 
-func TestWorkerNoticeReachesModel(t *testing.T) {
+func TestWorkerNoteRemovedAndNeverInjected(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []string
 	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -334,12 +312,18 @@ func TestWorkerNoticeReachesModel(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
+	assertNoWorkerNotice := func(what, req string) {
+		t.Helper()
+		for _, banned := range []string{noticeJoinMarker, noticeNoteMarker, "<worker_notice>", "<convention>", "工作公约", "跑分统一用 bench.py"} {
+			if strings.Contains(req, banned) {
+				t.Fatalf("%s: model request still carries %q", what, banned)
+			}
+		}
+	}
 
 	code, body := doJSON(t, "POST", srv.URL+"/api/messages", `{"content":"随便问一句"}`)
 	mustOK(t, "POST /api/messages", code, body)
-	if req := awaitBody("first task", "随便问一句"); strings.Contains(req, noticeJoinMarker) || strings.Contains(req, noticeNoteMarker) {
-		t.Error("a fresh session should start with zero worker notices")
-	}
+	assertNoWorkerNotice("first task", awaitBody("first task", "随便问一句"))
 
 	var list []SessionSummary
 	for i := 0; i < 200; i++ {
@@ -370,31 +354,22 @@ func TestWorkerNoticeReachesModel(t *testing.T) {
 
 	code, body = doJSON(t, "POST", srv.URL+"/api/messages", `{"session_id":"`+id+`","content":"加入之后问一句"}`)
 	mustOK(t, "POST /api/messages after join", code, body)
-	req := awaitBody("task after join", "加入之后问一句")
-	if n := strings.Count(req, noticeJoinMarker); n != 0 {
-		t.Errorf("the retired join reminder appeared %d times; it must never be injected", n)
-	}
-	if strings.Contains(req, noticeNoteMarker) {
-		t.Error("a worker with an empty v0 公约 should not send a notice")
-	}
+	assertNoWorkerNotice("task after join", awaitBody("task after join", "加入之后问一句"))
 
 	note, _ := json.Marshal(map[string]string{"content": "新约定:跑分统一用 bench.py"})
 	code, body = doJSON(t, "POST", srv.URL+"/api/workers/"+created.WorkerID+"/note", string(note))
-	mustOK(t, "POST note", code, body)
+	if code >= 200 && code < 300 {
+		t.Fatalf("removed worker note write succeeded: %d %s", code, body)
+	}
+	code, body = doJSON(t, "GET", srv.URL+"/api/workers/"+created.WorkerID+"/note", "")
+	if strings.HasPrefix(strings.TrimSpace(body), "{") {
+		t.Fatalf("removed worker note read returned JSON: %d %s", code, body)
+	}
 	code, body = doJSON(t, "POST", srv.URL+"/api/messages", `{"session_id":"`+id+`","content":"新约定生效了吗"}`)
-	mustOK(t, "POST /api/messages after the note edit", code, body)
-	req = awaitBody("公约 notice", "跑分统一用 bench.py")
-	if !strings.Contains(req, noticeNoteMarker+created.WorkerID+":1") {
-		t.Errorf("the notice does not mark the version it carries: %s", noticeNoteMarker+created.WorkerID+":1")
-	}
-	if n := strings.Count(req, noticeJoinMarker); n != 0 {
-		t.Errorf("join reminder count = %d, want 0 (retired)", n)
-	}
-	if strings.LastIndex(req, noticeNoteMarker) < strings.LastIndex(req, "新约定生效了吗") {
-		t.Error("the 公约 notice was not appended after the user message")
-	}
+	mustOK(t, "POST /api/messages after the note attempt", code, body)
+	req := awaitBody("task after note attempt", "新约定生效了吗")
+	assertNoWorkerNotice("task after note attempt", req)
 
-	awaitNotices(t, mgr, id, 1)
 	var view struct {
 		Messages []struct {
 			Role    string `json:"role"`
@@ -403,17 +378,13 @@ func TestWorkerNoticeReachesModel(t *testing.T) {
 		Tokens int `json:"tokens"`
 	}
 	workerReq(t, "GET", srv.URL+"/api/sessions/"+id, "", &view)
-	var inTranscript int
 	for _, m := range view.Messages {
-		if strings.Contains(m.Content, noticeJoinMarker) || strings.Contains(m.Content, noticeNoteMarker) {
-			inTranscript++
+		if strings.Contains(m.Content, noticeJoinMarker) || strings.Contains(m.Content, noticeNoteMarker) || strings.Contains(m.Content, "跑分统一用 bench.py") {
+			t.Fatalf("worker note content leaked into the transcript: %+v", m)
 		}
 	}
-	if inTranscript != 1 {
-		t.Fatalf("the transcript shows %d notices, want just the 公约 update", inTranscript)
-	}
 	if view.Tokens <= 0 {
-		t.Error("the token estimate went missing with the notices")
+		t.Error("the token estimate went missing")
 	}
 
 	var parsed struct {
@@ -429,48 +400,9 @@ func TestWorkerNoticeReachesModel(t *testing.T) {
 		t.Fatalf("first message should be the system prompt, got %q", parsed.Messages[0].Role)
 	}
 	sys := parsed.Messages[0].Content
-	if strings.Contains(sys, noticeJoinMarker) || strings.Contains(sys, noticeNoteMarker) || strings.Contains(sys, "工作公约") {
+	if strings.Contains(sys, noticeJoinMarker) || strings.Contains(sys, noticeNoteMarker) || strings.Contains(sys, "公约") {
 		t.Error("the system prompt still carries worker content; it must stay byte-stable")
 	}
-
-	note2, _ := json.Marshal(map[string]string{"content": "新约定二:结果写 results/"})
-	code, body = doJSON(t, "POST", srv.URL+"/api/workers/"+created.WorkerID+"/note", string(note2))
-	mustOK(t, "POST note 2", code, body)
-	if v := noteVer(t, body); v != 2 {
-		t.Fatalf("second edit produced v%d, want v2", v)
-	}
-	code, body = doJSON(t, "POST", srv.URL+"/api/messages", `{"session_id":"`+id+`","content":"第二条也生效了吗"}`)
-	mustOK(t, "POST /api/messages after the second edit", code, body)
-	req = awaitBody("v2 notice", "结果写 results/")
-	if !strings.Contains(req, noticeNoteMarker+created.WorkerID+":2") {
-		t.Error("the second notice does not carry v2")
-	}
-	awaitNotices(t, mgr, id, 2)
-}
-
-func awaitNotices(t *testing.T, mgr *session.SessionManager, id string, want int) {
-	t.Helper()
-	for i := 0; i < 200; i++ {
-		s, err := mgr.Get(id)
-		if err != nil || s == nil {
-			t.Fatalf("session %s: %+v %v", id, s, err)
-		}
-		if n := countNotices(s.SnapshotMessages()); n == want {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	t.Fatalf("session %s never carried exactly %d notices", id, want)
-}
-
-func countNotices(messages []provider.Message) int {
-	n := 0
-	for _, m := range messages {
-		if session.IsWorkerNotice(m) {
-			n++
-		}
-	}
-	return n
 }
 
 func jsonEscape(s string) string {

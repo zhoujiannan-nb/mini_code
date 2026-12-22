@@ -7,7 +7,7 @@ import htm from "htm";
 
 import { setState, getState, initialState } from "../js/lib/store.js";
 import { Sidebar } from "../js/components/Sidebar.js";
-import { workerBuckets, WK_ARCHIVED, WK_OTHER, enterSelMode, exitSelMode, toggleSel, selAllVisible } from "../js/lib/actions.js";
+import { workerBuckets, WK_ARCHIVED, WK_OTHER, enterSelMode, exitSelMode, toggleSel, selAllVisible, deleteWorker, followSessionWorker } from "../js/lib/actions.js";
 
 const html = htm.bind(h);
 
@@ -136,4 +136,110 @@ test("批量模式下点击行是勾选而不是打开会话", async () => {
   assert.equal(getState().current, before, "批量模式点击不切换当前会话");
   exitSelMode();
   render(null, root);
+});
+
+test("侧栏默认展示多个工作区且全部折叠,点工作区展开并切为当前", async () => {
+  seed();
+  const root = mount();
+  await flush();
+  const groups = Array.from(root.querySelectorAll(".wk-group"));
+  assert.equal(groups.length, 3, "多个工作区都列出来");
+  assert.ok(groups.every((g) => !g.open), "默认全部折叠");
+  assert.equal(root.querySelectorAll(".sess-item").length, 2, "折叠时会话节点仍在 DOM 里");
+  groups[0].querySelector(".wk-group-hd").click();
+  await flush();
+  assert.equal(getState().expandedWorkers[WK_OTHER], true, "点组头展开");
+  assert.equal(getState().worker, WK_OTHER, "展开的同时切为当前工作区");
+  assert.equal(root.querySelectorAll(".wk-group")[0].open, true);
+  render(null, root);
+});
+
+test("工作区右键菜单支持改名编辑摘要删除和新建", async () => {
+  seed();
+  const root = mount();
+  await flush();
+  assert.equal(root.querySelector("#btn-wk-filter"), null, "旧筛选/管理按钮已移除");
+  const addBtn = root.querySelector("#btn-new-worker");
+  assert.ok(addBtn, "标题栏有新建工作区按钮");
+  assert.equal(addBtn.title, "新建工作区");
+  const heads = Array.from(root.querySelectorAll(".wk-group-hd"));
+  const target = heads.find((el) => el.title === "项目线");
+  assert.ok(target);
+  target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 50, clientY: 60 }));
+  await flush();
+  const menu = root.querySelector("#worker-ctx-menu");
+  assert.ok(menu, "右键工作区弹出菜单");
+  assert.ok(menu.querySelector('[data-act="rename"]'), "有改名");
+  assert.ok(menu.querySelector('[data-act="summary"]'), "有编辑摘要");
+  assert.ok(menu.querySelector('[data-act="delete"]'), "有删除工作区");
+  assert.ok(menu.querySelector('[data-act="new"]'), "有新建工作区");
+  assert.equal(getState().workerCtxMenu.workerId, "w-x");
+  render(null, root);
+});
+
+test("固定和内置工作区的右键菜单不提供改名和删除", async () => {
+  seed();
+  const root = mount();
+  await flush();
+  const heads = Array.from(root.querySelectorAll(".wk-group-hd"));
+  const reserved = heads.find((el) => el.title === "其他");
+  assert.ok(reserved);
+  reserved.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 50, clientY: 60 }));
+  await flush();
+  let menu = root.querySelector("#worker-ctx-menu");
+  assert.ok(menu);
+  assert.equal(menu.querySelector('[data-act="rename"]'), null, "固定工作区不能改名");
+  assert.equal(menu.querySelector('[data-act="summary"]'), null, "固定工作区不能编辑摘要");
+  assert.equal(menu.querySelector('[data-act="delete"]'), null, "固定工作区不能删除");
+  assert.ok(menu.querySelector('[data-act="new"]'), "仍可新建工作区");
+  assert.ok(menu.querySelector(".wk-ctx-tip"), "给出不可操作提示");
+
+  const builtin = heads.find((el) => el.title === "已归档");
+  assert.ok(builtin);
+  builtin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 50, clientY: 60 }));
+  await flush();
+  menu = root.querySelector("#worker-ctx-menu");
+  assert.equal(menu.querySelector('[data-act="rename"]'), null);
+  assert.equal(menu.querySelector('[data-act="summary"]'), null);
+  assert.equal(menu.querySelector('[data-act="delete"]'), null);
+  render(null, root);
+});
+
+test("跳转到其他工作区会话时自动展开该工作区分组", async () => {
+  seed({ worker: WK_OTHER, expandedWorkers: {} });
+  const changed = await followSessionWorker("w-x");
+  assert.equal(changed, true);
+  assert.equal(getState().worker, "w-x");
+  assert.equal(getState().expandedWorkers["w-x"], true);
+  const root = mount();
+  await flush();
+  const group = Array.from(root.querySelectorAll(".wk-group")).find((el) => el.querySelector(".wk-group-hd").title === "项目线");
+  assert.ok(group);
+  assert.equal(group.open, true, "目标工作区分组已展开");
+  render(null, root);
+});
+
+test("跳到当前工作区的折叠会话时也会展开分组", async () => {
+  seed({ worker: WK_OTHER, expandedWorkers: {} });
+  const changed = await followSessionWorker(WK_OTHER);
+  assert.equal(changed, false);
+  assert.equal(getState().expandedWorkers[WK_OTHER], true);
+});
+
+test("删除工作区用二次确认,不再要求手打确认语", async () => {
+  seed();
+  const oldConfirm = globalThis.confirm;
+  const oldPrompt = globalThis.prompt;
+  let confirmed = 0;
+  let prompted = 0;
+  globalThis.confirm = () => { confirmed++; return false; };
+  globalThis.prompt = () => { prompted++; return ""; };
+  try {
+    await deleteWorker("w-x");
+  } finally {
+    globalThis.confirm = oldConfirm;
+    globalThis.prompt = oldPrompt;
+  }
+  assert.equal(confirmed, 1, "弹一次确认框");
+  assert.equal(prompted, 0, "不再弹出输入确认语");
 });

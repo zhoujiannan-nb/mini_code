@@ -233,7 +233,7 @@ test("render: 六类运行时注入的 user 轮渲染成 notice,不冒充用户"
       { role: "user", content: "<agent id=\"a1\" state=\"completed\">子代理完成</agent>" },
       { role: "user", content: "<job id=\"j1\" state=\"completed\">后台命令完成</job>" },
       { role: "user", content: "__MC_PERSIST_FAILED__ 会话落盘失败" },
-      { role: "user", content: "公约内容\n\n__MC_WORKER_NOTE__w-other:3" },
+      { role: "user", content: "旧工作区提示内容\n\n__MC_WORKER_NOTE__w-other:3" },
       { role: "user", content: "压缩指令 __CTX_COMPACT_REQUEST__" },
       { role: "user", content: "<previous-summary>旧摘要</previous-summary>" },
     ],
@@ -248,7 +248,7 @@ test("render: 六类运行时注入的 user 轮渲染成 notice,不冒充用户"
   assert.equal(document.querySelectorAll("#messages .msg.user").length, 1, "只有真正的人类发言算用户消息");
 
   const text = notices.map((n) => n.textContent).join("\n");
-  for (const label of ["子代理回执", "后台命令回执", "持久化告警", "工作区公约", "压缩指令", "压缩摘要"]) {
+  for (const label of ["子代理回执", "后台命令回执", "持久化告警", "历史工作区提示", "压缩指令", "压缩摘要"]) {
     assert.ok(text.includes(label), "notice 分类标签缺失: " + label);
   }
   assert.equal(notices[0].querySelectorAll("details").length, 1);
@@ -342,7 +342,7 @@ test("render: background sub-agent shows stop but does not lock the composer", a
   assert.equal(fetchMock.callsTo("/api/messages").length, 1, "send must work while only a sub-agent runs");
 });
 
-test("render: reasoning 画成折叠小框,live 自动展开、历史折叠但内容仍在 DOM", async () => {
+test("render: reasoning 历史与 live 都折叠,流式文本在折叠栏里流动", async () => {
   await resetAll({
     messages: [
       { role: "user", content: "为什么" },
@@ -360,7 +360,7 @@ test("render: reasoning 画成折叠小框,live 自动展开、历史折叠但�
   assert.equal(box.tagName, "DIV", "思考框是普通盒子,不是 details");
   assert.equal(box.querySelectorAll("details").length, 0, "不能再套一层折叠(折叠 = 没展示)");
   assert.equal(box.querySelector("summary"), null);
-  assert.ok(box.classList.contains("collapsed"), "历史思考框默认折叠(一轮里只留 live 展开)");
+  assert.ok(box.classList.contains("collapsed"), "历史思考框默认折叠");
   assert.match(box.textContent, /思考过程/);
   assert.match(box.textContent, /先想想背景/, "折叠只藏框体,正文仍在 DOM");
   assert.ok(box.querySelector(".think-box-body"), "正文装在可滚动的框体里");
@@ -370,13 +370,19 @@ test("render: reasoning 画成折叠小框,live 自动展开、历史折叠但�
   es.emit({ kind: "reasoning_delta", session_id: "s1", reasoning: "让我先" });
   await settle();
   const liveSel = "#messages .msg.ai .think-box.live .think-box-body";
-  assert.ok(document.querySelector(liveSel), "流式思考必须有可见小框(以前是 display:none)");
-  assert.equal(document.querySelector("#messages .msg.ai .think-box.live").classList.contains("collapsed"), false, "live 框不折叠");
+  const liveBox = document.querySelector("#messages .msg.ai .think-box.live");
+  assert.ok(document.querySelector(liveSel), "流式思考正文仍在 DOM 里");
+  assert.equal(liveBox.classList.contains("collapsed"), true, "live 思考框也默认折叠");
+  const flow = liveBox.querySelector(".tb-flow");
+  assert.ok(flow, "折叠栏里有流动文本");
+  assert.equal(flow.querySelectorAll(".flow-seg").length, 2, "双段文本用于循环滚动");
+  assert.match(flow.textContent, /让我先/);
   assert.match(document.querySelector(liveSel).textContent, /让我先/);
   es.emit({ kind: "reasoning_delta", session_id: "s1", reasoning: "让我先算一下" });
   await settle();
   assert.equal(document.querySelectorAll("#messages .think-box.live").length, 1, "只有一条在想的框");
   assert.match(document.querySelector(liveSel).textContent, /让我先算一下/);
+  assert.match(liveBox.querySelector(".tb-flow").textContent, /让我先算一下/);
 
   es.emit({ kind: "content_delta", session_id: "s1", content: "结论是" });
   await settle();
@@ -1073,6 +1079,7 @@ test("render: 并行执行时「正在执行」卡默认收起,collapsed 与 .ms
   assert.match(card.className, /collapsed/, "默认收起:collapsed 要和 .ms-live 在同一个元素上");
   assert.ok(document.querySelector("#messages .ms-live-hd"), "头部一行还在(正在执行 · N 步 · 最近 xx)");
   assert.ok(card.querySelector(".ms-live-body .ms-step"), "清单仍在 DOM 里,点开就看得见");
+  assert.ok(card.querySelector(".ms-flow .flow-seg"), "折叠栏里有调用流式文本");
 });
 
 function todoStep(todos) {
@@ -1248,8 +1255,10 @@ test("render: 只有思考在流式时,只画思考框,不画「正在执行」�
   es.emit({ kind: "status", session_id: "s1", status: "task_started" });
   es.emit({ kind: "reasoning_delta", session_id: "s1", reasoning: "先想清楚再动手" });
   await settle();
-  assert.ok(document.querySelector("#messages .think-box.live"), "流式思考有可见小框");
+  assert.ok(document.querySelector("#messages .think-box.live"), "流式思考有折叠小框");
+  assert.equal(document.querySelector("#messages .think-box.live").classList.contains("collapsed"), true, "流式思考也折叠");
   assert.match(document.querySelector("#messages .think-box.live").textContent, /思考中/);
+  assert.match(document.querySelector("#messages .think-box.live .tb-flow").textContent, /先想清楚再动手/);
   assert.equal(document.querySelector("#messages .msg.pending"), null, "思考中不许再报 prefill 等待");
   assert.equal(document.querySelector("#messages .ms-live"), null, "没有工具在跑就不画「正在执行」卡");
 
@@ -1259,6 +1268,8 @@ test("render: 只有思考在流式时,只画思考框,不画「正在执行」�
   assert.ok(hd, "工具开跑后实时卡出现");
   assert.match(hd.textContent, /正在执行/, "标题如实说正在执行");
   assert.match(hd.textContent, /pwsh/, "最近一步是工具名,不是思考中");
+  assert.ok(document.querySelector("#messages .ms-live.collapsed"), "调用卡也默认折叠");
+  assert.match(hd.querySelector(".ms-flow").textContent, /go test/);
   assert.equal(document.querySelector("#messages .msg.pending"), null, "工具在跑时不报 prefill");
   assert.equal(document.querySelectorAll("#messages .ms-live-body .think-box").length, 0, "已完成的思考折叠进历史,不占实时区");
   assert.equal(document.querySelectorAll("#messages .think-box.live").length, 0, "同一时刻只有一个状态在直播");

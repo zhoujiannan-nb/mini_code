@@ -14,7 +14,6 @@ type WorkerDispatcher interface {
 	Update(summary string) string
 	History(limit int) string
 	Messages(sessionID string, chars int) string
-	NoteRead() string
 }
 
 type WorkersTool struct {
@@ -27,8 +26,8 @@ func (t *WorkersTool) SetContext(api WorkerDispatcher) { t.api = api }
 func (t *WorkersTool) Name() string { return "workers" }
 
 func (t *WorkersTool) Description() string {
-	return "Worker(工作大类)管理:一个 worker = 共享工作目录 + 带版本的共享公约,同 worker 的会话共用目录并自动收到公约;" +
-		"action 与参数的语义见各字段描述,公约只能由用户在界面里改写。"
+	return "Worker(工作大类)管理:一个 worker = 共享工作目录,同 worker 的会话共用目录;" +
+		"action 与参数的语义见各字段描述。"
 }
 
 func (t *WorkersTool) Parameters() map[string]interface{} {
@@ -37,9 +36,9 @@ func (t *WorkersTool) Parameters() map[string]interface{} {
 		"properties": map[string]interface{}{
 			"action": map[string]interface{}{
 				"type": "string",
-				"enum": []string{"list", "create", "join", "leave", "info", "update", "history", "messages", "note_read"},
+				"enum": []string{"list", "create", "join", "leave", "info", "update", "history", "messages"},
 				"description": "list=列出 worker;create=新建并加入;join=加入;leave=退出;info=本会话所属 worker;" +
-					"update=改写摘要;history=兄弟会话列表;messages=读兄弟会话历史;note_read=读公约(公约只能人工改写)",
+					"update=改写摘要;history=兄弟会话列表;messages=读兄弟会话历史",
 			},
 			"name": map[string]interface{}{
 				"type":        "string",
@@ -122,10 +121,8 @@ func (t *WorkersTool) Execute(ctx context.Context, params map[string]interface{}
 			chars = 24000
 		}
 		return NewTextResult(t.api.Messages(sid, chars)), nil
-	case "note_read":
-		return NewTextResult(t.api.NoteRead()), nil
 	default:
-		return NewTextResult("未知 action " + fmt.Sprint(action) + "，请用 list / create / join / leave / info / update / history / messages / note_read。"), nil
+		return NewTextResult("未知 action " + fmt.Sprint(action) + "，请用 list / create / join / leave / info / update / history / messages。"), nil
 	}
 }
 
