@@ -78,6 +78,7 @@ export function Chat() {
   const shown = rows.length > visible ? rows.slice(rows.length - visible) : rows;
   const folded = runSteps.filter((s) => s.folded);
   const liveSteps = runSteps.filter((s) => !s.folded);
+  const liveCard = liveSteps.length > 0 || !!live;
   const waitPhase = gapAfterWrite(getState()) ? "tool" : phase;
   const showWait = waitPhase === "prefill" || waitPhase === "compact";
   const empty = rows.length === 0 && !live && !pending && runSteps.length === 0 && !compacting;
@@ -86,7 +87,7 @@ export function Chat() {
     <div class="messages" id="messages" ref=${boxRef} onScroll=${onScroll} onWheel=${onWheel}>
       ${rows.length > visible ? html`<div class="load-older" />` : null}
       <${MessageList} rows=${shown} />
-      ${folded.length ? html`<${StepsCard} steps=${folded} />` : null}
+      ${folded.length && !liveCard ? html`<${StepsCard} steps=${folded} />` : null}
       <${LiveSteps} steps=${liveSteps} running=${running} phase=${waitPhase} />
       ${live ? html`<${LiveMessage} live=${live} compacting=${compacting} />` : null}
       ${showWait ? html`<${PendingMessage} compacting=${compacting} startedAt=${(pending && pending.startedAt) || 0} />` : null}

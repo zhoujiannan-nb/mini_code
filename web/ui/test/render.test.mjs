@@ -8,7 +8,7 @@ import htm from "htm";
 import { App } from "../js/components/App.js";
 import { summarize } from "../js/components/SummaryPanel.js";
 import { setEventSourceFactory, disconnectEvents } from "../js/lib/sse.js";
-import { setState, getState, initialState } from "../js/lib/store.js";
+import { setState, getState, initialState, dispatch } from "../js/lib/store.js";
 
 const html = htm.bind(h);
 const settle = async () => { for (let i = 0; i < 8; i++) await flush(); };
@@ -1309,4 +1309,65 @@ test("render: 任务收尾后服务端列表说空闲,等待卡必须撤掉,不�
   assert.equal(getState().running, false, "列表刷新对账后 running 归零");
   assert.equal(getState().pending, null, "残留的等待起点被清掉");
   assert.equal(document.querySelector(".msg.pending"), null, "对账后等待卡撤掉");
+});
+
+test("render: 思考/执行实时卡盖住上面折叠的执行过程条,完毕自动叠回去重新展示", async () => {
+  await resetAll();
+  mountApp();
+  await settle();
+  document.querySelector("#sess-list .sess-item").click();
+  await settle();
+  const es = FakeEventSource.instances[0];
+  const stripCard = () => document.querySelector("#messages .msg.steps:not(.ms-live-wrap)");
+  const foldNow = async () => {
+    dispatch({ type: "foldHeld", now: Date.now() + 5000 });
+    await settle();
+  };
+
+  es.emit({ kind: "status", session_id: "s1", status: "task_started" });
+  es.emit({ kind: "reasoning_delta", session_id: "s1", reasoning: "先读文件" });
+  es.emit({ kind: "tool_start", session_id: "s1", tool_name: "read", tool_args: '{"file_path":"a.go"}' });
+  await settle();
+  assert.ok(document.querySelector("#messages .ms-live"), "在跑的执行卡可见");
+  assert.equal(stripCard(), null, "执行卡出现时,上面那条折叠的执行过程条被它盖住");
+
+  es.emit({ kind: "tool_end", session_id: "s1", tool_name: "read", tool_result: "ok" });
+  await foldNow();
+  assert.equal(document.querySelector("#messages .ms-live"), null, "执行完毕实时卡撤掉");
+  assert.ok(stripCard(), "执行完毕自动叠进折叠条并重新展示");
+  assert.match(stripCard().querySelector("summary").textContent, /2 步/);
+  assert.match(stripCard().querySelector("summary").textContent, /1 次思考/);
+
+  es.emit({ kind: "reasoning_delta", session_id: "s1", reasoning: "再想想第二步" });
+  await settle();
+  assert.ok(document.querySelector("#messages .msg.ai .think-box.live"), "思考卡可见");
+  assert.equal(stripCard(), null, "思考卡出现时折叠条也被它盖住");
+
+  es.emit({ kind: "tool_start", session_id: "s1", tool_name: "pwsh", tool_args: '{"command":"go test ./..."}' });
+  await settle();
+  assert.ok(document.querySelector("#messages .ms-live"), "思考完接执行,执行卡接手");
+  assert.equal(stripCard(), null, "执行卡继续盖着折叠条");
+  assert.equal(document.querySelectorAll("#messages .think-box.live").length, 0, "思考已叠进折叠条,不再直播");
+
+  es.emit({ kind: "tool_end", session_id: "s1", tool_name: "pwsh", tool_result: "ok" });
+  await foldNow();
+  assert.ok(stripCard(), "执行完毕折叠条重新展示");
+  assert.match(stripCard().querySelector("summary").textContent, /4 步/);
+  assert.match(stripCard().querySelector("summary").textContent, /2 次思考/);
+
+  es.emit({ kind: "reasoning_delta", session_id: "s1", reasoning: "写结论" });
+  es.emit({ kind: "content_delta", session_id: "s1", content: "结论如下" });
+  await settle();
+  assert.equal(stripCard(), null, "思考/正文流式时实时卡仍盖着折叠条");
+
+  es.emit({ kind: "assistant", session_id: "s1", content: "结论如下", reasoning: "写结论" });
+  await settle();
+  assert.equal(stripCard(), null, "收尾后独立的折叠条/实时卡都不再单列");
+  const last = Array.from(document.querySelectorAll("#messages .msg.ai")).pop();
+  const inline = last.querySelector(".m-steps.ms-inline");
+  assert.ok(inline, "步骤与思考叠进最终消息卡(内嵌折叠条)");
+  assert.match(inline.querySelector("summary").textContent, /4 步/);
+  assert.match(inline.querySelector("summary").textContent, /2 次思考/);
+  assert.ok(last.querySelector(".think-box"), "最终思考框仍在消息卡里");
+  assert.match(last.querySelector(".m-text.md").textContent, /结论如下/);
 });
