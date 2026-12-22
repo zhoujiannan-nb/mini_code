@@ -26,8 +26,7 @@ func TestBuildSystemPromptIsTheJoinOfItsParts(t *testing.T) {
 		}
 		want = append(want, workConstraints)
 		if workDir != "" {
-			want = append(want, "\n# Working Directory\n\nThe current working directory is: "+
-				workDir+"\nAll file operations must be confined to this directory.\n")
+			want = append(want, workingDirectorySection(workDir))
 		}
 		if ins := agentsInstructionsSection(workDir); ins != "" {
 			want = append(want, ins)

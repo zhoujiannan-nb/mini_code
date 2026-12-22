@@ -13,9 +13,14 @@ import (
 )
 
 const workConstraints = `<work_requirements>
-- The "# Working Directory" block below names this session's folder — it is the same directory stored in the session's database row, and for a worker session it is the worker's shared workspace. Do all reading and writing inside it; database and prompt always mean the same folder.
-- When a scratch script is the shortest path, put it in a '_work_{timestamp}_{theme}' directory under the working directory (theme in the user's language) and delete it before you finish; final deliverables stay exactly where the task asked for them.
+- The "# Working Directory" block below names this session's folder (for a worker session, the worker's shared workspace). It is a scratch area for temporary scripts and intermediate artifacts — it is NOT a boundary: you may read, write, and run commands on any path the task needs, and no approval is required.
+- When a scratch script is the shortest path, put it in a '_work_{timestamp}_{theme}' directory under the working directory (theme in the user's language) and delete it before you finish; never leave temp files in a project directory. Final deliverables stay exactly where the task asked for them.
 </work_requirements>`
+
+func workingDirectorySection(workDir string) string {
+	return "\n# Working Directory\n\nThe current working directory is: " + workDir +
+		"\nRelative paths resolve against it and shell commands start there. Keep temporary scripts and intermediate artifacts here (in a '_work_{timestamp}_{theme}' subdirectory) instead of polluting the project. Access is not restricted to this directory: use absolute paths to read, write, or run commands anywhere the task requires; no approval is needed to go outside it.\n"
+}
 
 type PromptBuilder struct {
 	agentConfig *agent.AgentConfig
@@ -112,7 +117,7 @@ func (pb *PromptBuilder) BuildSystemPromptParts(workDir, extraContext string) []
 	}
 	add("工作约束", false, workConstraints)
 	if workDir != "" {
-		add("工作目录", true, "\n# Working Directory\n\nThe current working directory is: "+workDir+"\nAll file operations must be confined to this directory.\n")
+		add("工作目录", true, workingDirectorySection(workDir))
 	}
 	if ins := agentsInstructionsSection(workDir); ins != "" {
 		add("项目指令", true, ins)
