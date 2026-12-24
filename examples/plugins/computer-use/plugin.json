@@ -1,12 +1,12 @@
 {
   "id": "computer-use",
-  "name": "Computer Use（接管应用窗口：看屏幕 + 真实点击/输入）",
+  "name": "Computer Use（独立窗口接管：看屏幕 + 后台输入，不影响鼠标键盘）",
   "nameEn": "Computer Use",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "mini_code",
   "kind": "tool",
-  "description": "让模型接管本机任意一个可见应用窗口（浏览器 / 编辑器 / 聊天软件……）：截取该窗口画面送给视觉模型（默认走 gpu8 上的 Qwen3.8-Flash-Next，即 19007 隧道到 9007 的 /v1），模型只输出一个极简 JSON 控制字段（click / double_click / right_click / drag / type / key / scroll / wait / done），由 SendInput 真实执行点击与键盘输入。cu_run 是一步到位的自动循环（看画面→决策→执行→再看画面），cu_screen + read_image + cu_act 是手动分步模式。工具插件，零重启热加载。",
-  "requires": "Windows 桌面 + Python 3.10+（pywin32 / Pillow / psutil）；视觉模型端点由 cu.json 或环境变量 OMNI_BASE_URL 指定；测试时把目标窗口放到副屏，避免干扰主屏操作。",
+  "description": "让模型接管应用窗口或一个独立浏览器（隔离配置 + 回环 CDP），默认不占用真实的鼠标键盘、不改变前台窗口、不打断用户操作：抓图走后台（PrintWindow / Windows Graphics Capture，被遮挡的窗口也能抓），点击/输入默认用窗口消息（PostMessage）或 CDP 虚拟输入，只有显式 input_mode=system_gated 才会在用户同意后用静默门控的系统输入。模型只输出极简 JSON 控制字段（click / double_click / right_click / drag / type / key / scroll / wait / done）。每一步动作前后用窗口状态监听（WinEvent 钩子 + 像素校验）判断窗口是否真的变化、何时稳定，变化一稳定就立刻抓取新截图给模型，不再固定等待，因此多步操作更快；没有变化时结果里 watch.changed=false，不会重复送旧画面。cu_run 是自动循环，cu_screen + read_image + cu_act 是手动分步，cu_live + cu_task 是独立窗口的实时会话。工具插件，零重启热加载。",
+  "requires": "Windows 桌面 + Python 3.10+（pywin32 / Pillow / psutil；建议 windows-capture、playwright、websockets 以支持被遮挡窗口抓图与独立浏览器会话）；视觉模型端点由 cu.json 或环境变量 OMNI_BASE_URL 指定；后台模式不需要、也不会把目标窗口切到前台。",
   "tags": [
     "computer-use",
     "gui",
@@ -17,7 +17,7 @@
   "tools": [
     {
       "name": "cu_windows",
-      "description": "List visible top-level windows on this Windows desktop: hwnd, process name, window title and screen rect. Use it first to pick the window to take over (the `window` parameter of the other cu_* tools accepts a title substring, or `proc` for the process name, or `hwnd` for exact matching).",
+      "description": "List visible top-level windows on this Windows desktop: hwnd, process name, window title and screen rect. Read-only: it never moves the pointer or changes the foreground window. Use it first to pick the window to take over (the `window` parameter of the other cu_* tools accepts a title substring, or `proc` for the process name, or `hwnd` for exact matching).",
       "parameters": {
         "type": "object",
         "properties": {},
@@ -32,7 +32,7 @@
     },
     {
       "name": "cu_screen",
-      "description": "Capture ONE application window (by title substring / proc / hwnd; defaults to the previously selected window) as a JPEG saved under the plugin's shots/ folder, and return its path plus frame/window geometry. Follow with read_image on that path to actually look at the screenshot, then cu_act to execute one action in frame pixel coordinates.",
+      "description": "Capture ONE application window (by title substring / proc / hwnd; defaults to the previously selected window) as a JPEG saved under the plugin's shots/ folder, and return its path plus frame/window geometry. Capture is done in the background (PrintWindow, falling back to Windows Graphics Capture for occluded windows): the window may be covered by other windows and stays in the background; the real pointer, keyboard and foreground window are untouched. Follow with read_image on that path to actually look at the screenshot, then cu_act to execute one action in frame pixel coordinates.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -70,7 +70,7 @@
     },
     {
       "name": "cu_act",
-      "description": "Execute ONE real mouse/keyboard action on an application window (brings it to the foreground first). Coordinates are pixels inside the window's screenshot frame (same frame as cu_screen returned). Actions: click / double_click / right_click (x,y), drag (x,y,x2,y2), type (text), key (key like Enter / Tab / Esc / Ctrl+C / Alt+F4), scroll (x,y,dy where dy>0 scrolls down), wait, done (summary). Returns JSON {executed, describe, target...}. This moves the real mouse and sends real keyboard input via SendInput.",
+      "description": "Execute ONE mouse/keyboard action on an application window WITHOUT taking over the user's mouse/keyboard: by default the action is delivered as window messages (PostMessage) to the target window, so the host pointer does not move, the keyboard is not grabbed and the foreground window does not change (the target may stay covered). Coordinates are pixels inside the window's screenshot frame (same frame as cu_screen returned). Actions: click / double_click / right_click (x,y), drag (x,y,x2,y2), type (text), key (key like Enter / Tab / Esc / Ctrl+C), scroll (x,y,dy where dy>0 scrolls down), wait, done (summary). A window-state watcher (WinEvent hook + pixel verify) snapshots the window before the action and waits only until a visible change settles (or observe_ms when nothing changes); the result includes watch {changed, waited_ms, frame_diff, events}, and when the window changed it saves a fresh screenshot as `after.file` for the next read_image instead of reusing the old frame. Returns JSON {executed, input_mode, describe, watch, window_changed, after?, target...}. Set input_mode=system_gated only when the user explicitly wants real system input (SendInput gated on a quiet input gap).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -138,6 +138,30 @@
             "minimum": 384,
             "maximum": 2048,
             "description": "Frame size used for coordinate mapping (must match the screenshot you looked at; default 1280)."
+          },
+          "observe": {
+            "type": "boolean",
+            "description": "Watch the window state around the action and wait until the visible change settles (default true)."
+          },
+          "observe_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000,
+            "description": "Upper bound in ms to wait for a visible change after the action; returns as soon as the change settles (default 400)."
+          },
+          "watch_settle_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2000,
+            "description": "How long the window must stay visually quiet before the post-action screenshot is taken (default 80 ms)."
+          },
+          "input_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "system_gated"
+            ],
+            "description": "Input path. background (default): window messages, no pointer movement / no foreground change, safe while the user works. system_gated: real system input (SendInput) gated on a quiet keyboard/mouse gap; use only when the user explicitly agrees."
           }
         },
         "required": [
@@ -153,7 +177,7 @@
     },
     {
       "name": "cu_run",
-      "description": "Autonomous computer-use loop on ONE application window: repeat (capture window -> vision model picks ONE tiny JSON control action -> execute it for real via SendInput) until the model returns done or max_steps is reached. The vision model is the gpu8 Qwen3.8-Flash-Next (configurable in cu.json). Returns a JSON report with every step's action, execution result and saved screenshots. Prefer this over many manual cu_screen + cu_act calls for multi-step goals like '在搜索框输入上海天气并回车'.",
+      "description": "Autonomous computer-use loop on ONE application window: repeat (capture window -> vision model picks ONE tiny JSON control action -> execute it -> wait for the window state to change -> capture the fresh frame) until the model returns done or max_steps is reached. Input is background by default (window messages: no SendInput, no pointer movement, foreground window untouched), and each step's action is followed by a window-state watcher (WinEvent hook + pixel verify) that returns as soon as the UI settles, so the next screenshot is new and the loop is faster than a fixed settle sleep; steps with no visible change report watch.changed=false. The vision model is the gpu8 Qwen3.8-Flash-Next (configurable in cu.json). Returns a JSON report with every step's action, execution result, watch info and saved screenshots. Prefer this over many manual cu_screen + cu_act calls for multi-step goals like '在搜索框输入上海天气并回车'.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -191,7 +215,31 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 5000,
-            "description": "Pause between actions for the UI to settle (default 350 ms)."
+            "description": "Upper bound in ms to wait after an action for the UI to settle (default 350). With the window-state watcher the next frame is taken as soon as the change settles, so the effective wait is usually much shorter."
+          },
+          "observe_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000,
+            "description": "Upper bound in ms to wait for a visible window change after each action (default: settle_ms)."
+          },
+          "watch_settle_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2000,
+            "description": "Quiet time in ms after the last visible change before the next screenshot is captured (default 80)."
+          },
+          "watch": {
+            "type": "boolean",
+            "description": "Use the window-state watcher to decide when the new screenshot is ready (default true)."
+          },
+          "input_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "system_gated"
+            ],
+            "description": "Input path. background (default): window messages, no pointer movement / no foreground change. system_gated: real system input only after the user explicitly agrees."
           },
           "max_side": {
             "type": "integer",
@@ -213,13 +261,41 @@
     },
     {
       "name": "cu_live",
-      "description": "Open (or focus) the user's own visible Google Chrome with their real logged-in profile and start the always-on real-time video stream agent: ~10 fps window capture, 0-1000 coordinate reference grid, frames pushed to the gpu8 vision sidecar. The model is NOT called while idle — it only acts when a text instruction arrives via cu_task. Use this first, then cu_task.",
+      "description": "Start (or reattach) an ISOLATED live session stream on the local engine (:9022 /live/session/*) that never touches the user's real mouse, keyboard or foreground window. Default: a dedicated Chrome process with its own profile and loopback-only CDP port (input is injected into that page via the DevTools protocol, frames come from page screenshots), so the user's own Chrome/profile is untouched and the window can sit in the background; log in there once if a site needs an account. With window/proc/hwnd: a normal application window captured in the background (PrintWindow/WGC, works while covered) and driven by window messages. A window-state watcher (WinEvent hook) wakes the capture loop immediately when the window changes, so fresh frames are pushed to the model faster. The model is NOT called while idle — it only acts when a text instruction arrives via cu_task. Requires the gpu8 sidecar to be reachable; returns ok=false with a clear error instead of falling back to real system input.",
       "parameters": {
         "type": "object",
         "properties": {
           "url": {
             "type": "string",
-            "description": "Page to open in the user's Chrome (default https://www.zhihu.com/)."
+            "description": "Page to open in the isolated browser (default: the isolated browser home page)."
+          },
+          "window": {
+            "type": "string",
+            "description": "Window title substring: drive that application window in background mode instead of the isolated browser."
+          },
+          "proc": {
+            "type": "string",
+            "description": "Process name substring: drive a window of that process in background mode instead of the isolated browser."
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "Exact window handle from cu_windows: drive that window in background mode instead of the isolated browser."
+          },
+          "fps": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Frames per second pushed to the session sidecar (default 15)."
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 384,
+            "maximum": 2048,
+            "description": "Longest side of pushed frames (default 1080)."
+          },
+          "grid": {
+            "type": "boolean",
+            "description": "Draw the 0-1000 coordinate reference grid on pushed frames (default true)."
           }
         },
         "required": []
@@ -233,37 +309,21 @@
     },
     {
       "name": "cu_task",
-      "description": "Run one-sentence real-time computer-use task on the always-on live video stream (cu_live must have been started): the agent looks at the fresh frame, outputs ONE tiny JSON action (0-1000 normalized coordinates: click/scroll/type/key/wait/done), executes it for real with SendInput, repeats until done, then goes back to waiting. Example instructions: '打开我的知乎刷下，点2个赞并评论' or '点一下页面上的登录按钮'. Returns {ok, result:{done,summary,likes,commented,elapsed_s}, steps, waiting}.",
+      "description": "Run one-sentence real-time computer-use task on the active ISOLATED session stream (cu_live must have been started): the sidecar agent looks at fresh frames, outputs actions and the local engine executes them inside the isolated browser (CDP virtual input) or background window (window messages) — the user's pointer, keyboard and foreground window are never taken over. A window-state watcher tells the capture loop exactly when the window changed so updated screenshots reach the model quickly. Repeats until the task finishes or wait_s expires, then the session goes back to waiting. Example instructions: '打开页面并点开第一个链接' or '在搜索框输入上海天气并回车'. Returns {ok, instruction, result, steps, error, elapsed_ms, waiting, timed_out, remote_task, isolated}.",
       "parameters": {
         "type": "object",
         "properties": {
           "instruction": {
             "type": "string",
-            "description": "What to do, in natural language (e.g. '打开我的知乎刷下，点2个赞并评论')."
-          },
-          "comment_text": {
-            "type": "string",
-            "description": "Comment text to publish when the instruction asks to comment (default 写得不错，学习了)."
-          },
-          "like_target": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 20,
-            "description": "How many posts to like (default: parsed from the instruction)."
-          },
-          "max_steps": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 40,
-            "description": "Maximum look-act steps (default 18 for like/comment tasks, 12 otherwise)."
-          },
-          "execute": {
-            "type": "boolean",
-            "description": "Actually perform input (default true). false = dry run."
+            "description": "What to do, in natural language (e.g. '在搜索框输入上海天气并回车')."
           },
           "wait_s": {
             "type": "number",
             "description": "Max seconds to wait for the task to finish before returning state (default 90)."
+          },
+          "include_image": {
+            "type": "boolean",
+            "description": "Include frame_url (/live/session/frame) in the result so the caller can fetch the latest fresh frame (default false)."
           }
         },
         "required": [

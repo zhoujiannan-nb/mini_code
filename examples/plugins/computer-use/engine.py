@@ -49,8 +49,15 @@ import psutil
 from PIL import Image, ImageGrab
 
 import input_background as BI
+import window_watch as WW
 
 user32 = ctypes.windll.user32
+user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+user32.PrintWindow.restype = wintypes.BOOL
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetWindowRect.restype = wintypes.BOOL
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.IsIconic.restype = wintypes.BOOL
 
 ULONG_PTR = ctypes.c_size_t
 
@@ -291,25 +298,130 @@ def _is_blank(im):
         return True
 
 
-def capture_window(win, max_side=1280, maximize=False, jpeg_quality=78):
-    """Capture the window (PrintWindow, then a foreground screen grab)."""
+def _dwm_visible_rect(hwnd):
+    """DWM visible frame bounds: the pixels Windows Graphics Capture returns."""
+    try:
+        rc = wintypes.RECT()
+        hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            wintypes.HWND(int(hwnd)), wintypes.DWORD(9), ctypes.byref(rc), ctypes.sizeof(rc))
+        if hr == 0 and rc.right - rc.left > 30 and rc.bottom - rc.top > 30:
+            return [int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)]
+    except Exception:
+        pass
+    return None
+
+
+def _grab_wgc_once(hwnd, timeout=0.8):
+    """Try one Windows Graphics Capture frame; returns a PIL image or None."""
+    try:
+        from windows_capture import WindowsCapture
+    except Exception:
+        return None
+    got = {}
+    ev = threading.Event()
+    try:
+        cap = WindowsCapture(window_hwnd=int(hwnd), cursor_capture=False,
+                             draw_border=False, minimum_update_interval=10)
+
+        @cap.event
+        def on_frame_arrived(frame, capture_control):
+            try:
+                arr = frame.frame_buffer
+                if getattr(arr, "shape", None) is not None and len(arr.shape) == 3 and arr.shape[2] == 4:
+                    im = Image.frombuffer("RGB", (int(frame.width), int(frame.height)),
+                                          arr.tobytes(), "raw", "BGRX", 0, 1).copy()
+                else:
+                    im = Image.fromarray(arr).convert("RGB")
+                if "im" not in got:
+                    got["im"] = im
+            except Exception as e:
+                got.setdefault("error", "%s: %s" % (type(e).__name__, e))
+            finally:
+                ev.set()
+
+        @cap.event
+        def on_closed():
+            got.setdefault("error", "WGC capture session closed")
+            ev.set()
+
+        ctrl = cap.start_free_threaded()
+        ev.wait(timeout)
+        try:
+            ctrl.stop()
+            ctrl.wait()
+        except Exception:
+            pass
+        return got.get("im")
+    except Exception:
+        return None
+
+
+def grab_thumbnail(hwnd, size=WW.THUMB_SIZE):
+    """Cheap background thumbnail used by WindowStateWatcher pixel checks."""
+    try:
+        if win32gui.IsIconic(hwnd):
+            return None
+        rect = win32gui.GetWindowRect(hwnd)
+        l, t, r, b = [int(v) for v in rect]
+        w, h = r - l, b - t
+        if w < 2 or h < 2:
+            return None
+        im = _print_window_bitmap(hwnd, w, h)
+        if im is None or _is_blank(im):
+            im = _grab_wgc_once(hwnd)
+        if im is None or _is_blank(im):
+            return None
+        return im.convert("L").resize(tuple(size))
+    except Exception:
+        return None
+
+
+def capture_window(win, max_side=1280, maximize=False, jpeg_quality=78,
+                   input_mode=None, allow_screen_fallback=None):
+    """Capture the window without stealing focus/foreground in background mode.
+
+    Background mode never calls SetForegroundWindow or moves the pointer; it
+    captures the window's own surface with PrintWindow(PW_RENDERFULLCONTENT)
+    and falls back to a one-shot Windows Graphics Capture frame when
+    PrintWindow returns blank.  A foreground screen-grab crop is only used for
+    explicit legacy system mode (or when the caller allows it) because it can
+    contain occluding windows and would not be the target's own surface.
+    ``maximize=True`` is an explicit request and still resizes/activates the
+    window; the default does neither.
+    """
     hwnd = win["hwnd"]
-    bring_to_front(hwnd, maximize=maximize)
+    mode = str(input_mode or "background")
+    background = mode != "system"
+    if allow_screen_fallback is None:
+        allow_screen_fallback = not background
+    if maximize:
+        bring_to_front(hwnd, maximize=True)
+    if win32gui.IsIconic(hwnd):
+        raise RuntimeError("WINDOW_MINIMIZED: 目标窗口已最小化；后台模式不会把它恢复到前台，请先手动恢复窗口")
     rect = win32gui.GetWindowRect(hwnd)
     l, t, r, b = [int(v) for v in rect]
     w, h = max(1, r - l), max(1, b - t)
-    # window frame border is ~7px bigger than the visible rect; PrintWindow on
-    # the window rect works, so use the same rect for both paths.
     im = _print_window_bitmap(hwnd, w, h)
     backend = "printwindow"
+    cap_rect = [l, t, r, b]
     if im is None or _is_blank(im):
+        wgc_im = _grab_wgc_once(hwnd)
+        if wgc_im is not None and not _is_blank(wgc_im) and wgc_im.width >= 2 and wgc_im.height >= 2:
+            im = wgc_im
+            backend = "wgc"
+            cap_rect = _dwm_visible_rect(hwnd) or [l, t, r, b]
+        else:
+            im = None
+    if im is None and allow_screen_fallback:
         try:
             im = ImageGrab.grab(bbox=(l, t, r, b), all_screens=True)
             backend = "grab"
+            cap_rect = [l, t, r, b]
         except Exception:
             im = None
     if im is None:
-        raise RuntimeError("capture failed for hwnd %s" % hwnd)
+        raise RuntimeError("capture failed for hwnd %s: background capture returned blank "
+                           "(window hidden/minimized/DRM or unsupported renderer)" % hwnd)
     if im.width < 2 or im.height < 2:
         raise RuntimeError("captured empty frame")
     sw, sh = im.size
@@ -325,8 +437,9 @@ def capture_window(win, max_side=1280, maximize=False, jpeg_quality=78):
         "data_url": data_url,
         "frame_w": fw, "frame_h": fh,
         "win_w": sw, "win_h": sh,
-        "rect": [l, t, r, b],
+        "rect": cap_rect,
         "backend": backend,
+        "input_mode": mode,
     }
 
 
@@ -543,7 +656,7 @@ def _repeat_count(act, maximum=20):
 
 
 def execute_action(act, win, frame_w, frame_h, rect=None, fixed_rect=False, coord_space="pixel",
-                   input_mode="system"):
+                   input_mode="background"):
     """Execute one control action against the target window. Returns a dict.
 
     ``rect`` is the screen region the captured frame covers (it may be cropped,
@@ -553,15 +666,16 @@ def execute_action(act, win, frame_w, frame_h, rect=None, fixed_rect=False, coor
     (x/y in frame pixels) or "norm1000" (x/y in 0..1000 normalized units,
     which is how the vision model actually answers).
 
-    ``input_mode`` is "background" (PostMessage, no host pointer/foreground),
-    "system_gated" (existing SendInput with a user-activity quiet gap), or the
-    legacy "system" (existing callers; no gating).  Model-facing Omni sessions
-    pass "background" by default and "system_gated" only after an explicit
-    "allow system keyboard and mouse" opt-in.
+    ``input_mode`` defaults to "background": PostMessage window messages; it
+    never moves the host pointer, never uses the system keyboard queue and
+    never changes the foreground window.  "system_gated" uses SendInput only
+    after an explicit opt-in and a user-activity quiet gap check; the legacy
+    "system" mode is kept for explicit old callers only.
     """
     a = str(act.get("action") or "").strip()
+    input_mode = str(input_mode or "background")
     res = {"executed": False, "action": a, "describe": describe_action(act),
-           "input_mode": str(input_mode or "system")}
+           "input_mode": input_mode}
     if rect is None:
         rect = list(win["rect"]) if win else list(win32gui.GetWindowRect(win32gui.GetForegroundWindow()))
     l, t, r, b = rect
@@ -852,7 +966,7 @@ def request_action(cfg, frame, instruction, history):
 # High-level single step + autonomous loop (shared by HTTP service and plugin)
 # ---------------------------------------------------------------------------
 class Engine:
-    def __init__(self, cfg=None):
+    def __init__(self, cfg=None, input_mode="background", watch=True):
         self.cfg = dict(cfg or default_cfg())
         self.lock = threading.RLock()
         self.target = None          # window dict
@@ -863,16 +977,76 @@ class Engine:
         self.stop_evt = threading.Event()
         self.last_frame = None
         self._run_thread = None
+        # Model-facing plugin tools default to background window messages:
+        # no host pointer/keyboard, no foreground change.  "system_gated" is
+        # only used when a caller explicitly opts in.
+        self.input_mode = str(input_mode or "background")
+        self.watch = bool(watch)
+        self.watch_timeout_ms = 400
+        self.watch_settle_ms = 80
+        self._watchers = {}
+        self._watchers_lock = threading.Lock()
+
+    # -- window-state observation ------------------------------------------
+    def _watcher_for(self, hwnd):
+        if not self.watch or not hwnd:
+            return None
+        hwnd = int(hwnd)
+        with self._watchers_lock:
+            w = self._watchers.get(hwnd)
+            if w is not None and getattr(w, "_started", False):
+                return w
+            try:
+                w = WW.WindowStateWatcher(hwnd, settle_ms=self.watch_settle_ms,
+                                          thumb_fn=grab_thumbnail)
+                w.start()
+            except Exception:
+                w = None
+            if w is not None:
+                self._watchers[hwnd] = w
+            return w
+
+    def close_watchers(self):
+        with self._watchers_lock:
+            ws = list(self._watchers.values())
+            self._watchers = {}
+        for w in ws:
+            try:
+                w.stop()
+            except Exception:
+                pass
+
+    def _observe_baseline(self, hwnd):
+        w = self._watcher_for(hwnd)
+        if w is None:
+            return None, None
+        try:
+            return w, w.snapshot()
+        except Exception:
+            return w, None
+
+    def _observe_change(self, watcher, baseline, timeout_ms=None, settle_ms=None):
+        if watcher is None or baseline is None:
+            return None
+        try:
+            return watcher.wait_change(
+                timeout_ms=int(timeout_ms if timeout_ms is not None else self.watch_timeout_ms),
+                settle_ms=(self.watch_settle_ms if settle_ms is None else settle_ms),
+                baseline=baseline)
+        except Exception as e:
+            return {"changed": False, "error": "%s: %s" % (type(e).__name__, e)}
 
     # -- window targeting ---------------------------------------------------
-    def select(self, selector=None, hwnd=None, maximize=False):
+    def select(self, selector=None, hwnd=None, maximize=False, activate=False):
         win = find_window(selector=selector, hwnd=hwnd)
         if not win:
             return None
+        # Background by default: selecting a window for observation must not
+        # bring it to the foreground or steal focus from the user.
         if maximize:
             bring_to_front(win["hwnd"], maximize=True)
             win = find_window(hwnd=win["hwnd"]) or win
-        else:
+        elif activate:
             bring_to_front(win["hwnd"])
             win = find_window(hwnd=win["hwnd"]) or win
         with self.lock:
@@ -902,7 +1076,8 @@ class Engine:
     def shot(self, selector=None, hwnd=None, maximize=False, max_side=1280):
         win = self.resolve_target(selector=selector, hwnd=hwnd)
         t0 = time.time()
-        cap = capture_window(win, max_side=max_side or 1280, maximize=maximize)
+        cap = capture_window(win, max_side=max_side or 1280, maximize=maximize,
+                             input_mode=self.input_mode)
         with self.lock:
             self.last_frame = cap
             self.current_window = win
@@ -919,9 +1094,15 @@ class Engine:
                 out.append(describe_action(s["action"]))
         return out
 
+    VISUAL_ACTIONS = frozenset(("click", "double_click", "right_click", "drag",
+                                "type", "key", "scroll"))
+
     def step(self, instruction="", execute=True, selector=None, hwnd=None,
-             maximize=False, max_side=1280, history=None):
+             maximize=False, max_side=1280, history=None, input_mode=None,
+             watch=None, watch_timeout_ms=None, watch_settle_ms=None):
         t0 = time.time()
+        mode = str(input_mode or self.input_mode or "background")
+        do_watch = self.watch if watch is None else bool(watch)
         win = self.resolve_target(selector=selector, hwnd=hwnd)
         with self.lock:
             hist = list(history) if history is not None else self._recent_history()
@@ -934,12 +1115,21 @@ class Engine:
             "window": cap["window"],
             "usage": usage,
             "executed": False,
+            "input_mode": mode,
         }
         if act is None:
             step["error"] = "模型输出未能解析为控制字段"
         else:
+            a = str(act.get("action") or "")
+            # Snapshot the window *before* acting, so the comparison after the
+            # action is against the exact frame the model just looked at.
+            watcher = baseline = None
+            if execute and do_watch and a in self.VISUAL_ACTIONS:
+                watcher, baseline = self._observe_baseline(win["hwnd"])
+            t_act = time.time()
             if execute:
-                ex = execute_action(act, win, cap["frame_w"], cap["frame_h"], rect=cap["rect"])
+                ex = execute_action(act, win, cap["frame_w"], cap["frame_h"],
+                                    rect=cap["rect"], input_mode=mode)
                 step["exec"] = ex
                 step["executed"] = bool(ex.get("executed"))
                 if ex.get("error"):
@@ -947,6 +1137,18 @@ class Engine:
             else:
                 step["exec"] = {"executed": False, "describe": describe_action(act),
                                 "note": "execute=false (dry run)"}
+            step["exec_ms"] = int(round((time.time() - t_act) * 1000))
+            if execute and watcher is not None and step["executed"]:
+                info = self._observe_change(watcher, baseline,
+                                            timeout_ms=watch_timeout_ms,
+                                            settle_ms=watch_settle_ms)
+                if info is not None:
+                    step["watch"] = info
+                    if info.get("changed") and not info.get("closed"):
+                        if isinstance(step["exec"], dict):
+                            step["exec"]["window_changed"] = True
+            if execute and a == "wait":
+                time.sleep(0.25)
         step["latency_ms"] = int((time.time() - t0) * 1000)
         step["image"] = cap["data_url"]
         step["frame_w"] = cap["frame_w"]
@@ -984,7 +1186,8 @@ class Engine:
                 hist = self._recent_history()
                 st = self.step(instruction=goal,
                                execute=execute, hwnd=win["hwnd"],
-                               maximize=(maximize and i == 0), max_side=max_side, history=hist)
+                               maximize=(maximize and i == 0), max_side=max_side, history=hist,
+                               watch_timeout_ms=settle_ms)
                 st["index"] = i + 1
                 with self.lock:
                     self.steps.append({k: v for k, v in st.items() if k != "image"})
@@ -1008,7 +1211,10 @@ class Engine:
                         break
                 if self.stop_evt.is_set():
                     break
-                time.sleep(max(0, settle_ms) / 1000.0)
+                # When the state watcher observed the action's effect and the
+                # UI already settled, do not sleep the old fixed settle_ms.
+                if st.get("watch") is None and a not in ("done", "wait"):
+                    time.sleep(max(0, settle_ms) / 1000.0)
             if not done and not final:
                 if self.stop_evt.is_set():
                     final = "已手动停止"
@@ -1022,6 +1228,7 @@ class Engine:
         finally:
             with self.lock:
                 self.running = False
+            self.close_watchers()
 
     def stop(self):
         self.stop_evt.set()

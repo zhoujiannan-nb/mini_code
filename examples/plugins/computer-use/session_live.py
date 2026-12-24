@@ -33,6 +33,7 @@ from PIL import ImageGrab
 import engine as E
 import input_background as BI
 import live as L
+import window_watch as WW
 
 FRAME_HEADER = struct.Struct("!dI")
 
@@ -166,6 +167,12 @@ class SessionStream:
         self._wgc_ctrl = None
         self._wgc_cap = None
         self._wgc_lock = threading.Lock()
+        # Window state watcher (WinEvent hook): the capture loop sleeps on it
+        # while nothing changes and wakes immediately when the window changes,
+        # so the frame pushed to the model right after an action is fresh.
+        self.watcher: WW.WindowStateWatcher | None = None
+        self.watch_wakeups = 0
+        self.watch_events = 0
 
     # -- lifecycle ----------------------------------------------------------
     def start(self) -> None:
@@ -186,6 +193,14 @@ class SessionStream:
         BI.activity().ensure_started()
         if not self.screen:
             self._start_wgc()
+            try:
+                # Events decide *when* to look next; frames still come from WGC.
+                self.watcher = WW.WindowStateWatcher(
+                    self.hwnd, poll_ms=35, settle_ms=80,
+                    thumb_fn=lambda _hwnd: None)
+                self.watcher.start()
+            except Exception:
+                self.watcher = None
         self.started_at = time.time()
         self._stop.clear()
         self._thread = threading.Thread(target=self._capture_loop, daemon=True,
@@ -198,6 +213,13 @@ class SessionStream:
     def stop(self) -> None:
         self._stop.set()
         self._new.set()
+        w = self.watcher
+        self.watcher = None
+        if w is not None:
+            try:
+                w.stop()
+            except Exception:
+                pass
         for t in (self._thread, self._sender):
             if t is not None and t.is_alive() and t is not threading.current_thread():
                 t.join(timeout=1.0)
@@ -386,7 +408,29 @@ class SessionStream:
                 next_t = time.time()
                 delay = 0.0
             if delay > 0:
-                self._stop.wait(delay)
+                if self._wait_next(delay):
+                    # A window event woke us early: the frame grabbed above is
+                    # already the fresh one, so schedule the next tick cleanly.
+                    next_t = time.time()
+                    with self._lock:
+                        self.watch_wakeups += 1
+
+    def _wait_next(self, delay: float) -> bool:
+        """Sleep until the next capture tick or a WinEvent on the target window.
+
+        Returns True when woken early by a matching window-state event.
+        """
+        w = self.watcher
+        if w is None or not getattr(w, "hook_ok", False):
+            self._stop.wait(delay)
+            return False
+        t0 = time.time()
+        if w.wait_signal(delay):
+            return True
+        left = delay - (time.time() - t0)
+        if left > 0:
+            self._stop.wait(left)
+        return False
 
     def _set_geometry_locked(self, fs, rect_frame, t0, seq) -> None:
         self.frame_size = list(fs)
@@ -481,7 +525,7 @@ class SessionStream:
             jt = ts
             err = self.error
             perr = self.push_error
-        return {
+        out = {
             "ready": bool(self.ready),
             "screen": bool(self.screen),
             "window": win,
@@ -508,6 +552,22 @@ class SessionStream:
             "push_error": perr,
             "meta_frames": len(self.metas),
         }
+        w = self.watcher
+        if w is not None:
+            try:
+                ws = w.stats()
+                out["watch"] = {
+                    "hook_ok": bool(ws.get("hook_ok")),
+                    "events": int(ws.get("events") or 0),
+                    "event_kinds": ws.get("event_kinds") or {},
+                    "wakeups": int(self.watch_wakeups),
+                    "drives_capture": True,
+                }
+            except Exception:
+                out["watch"] = {"hook_ok": False, "events": 0, "wakeups": int(self.watch_wakeups)}
+        else:
+            out["watch"] = None
+        return out
 
 
 class SessionClient:
