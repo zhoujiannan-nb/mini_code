@@ -17,7 +17,13 @@ export function saveSession(id) {
 
 export function workerBuckets() {
   const state = getState();
-  return (state.workers || []).filter((x) => !x.builtin || x.worker_id === WK_ARCHIVED).slice();
+  const list = (state.workers || []).filter((x) => !x.builtin || x.worker_id === WK_ARCHIVED).slice();
+  // 显示顺序:普通工作区(后端按更新时间排) -> 其他 -> 已归档。
+  // 「其他」是兜底分桶,不应该被挤到「已归档」下面。
+  const other = list.filter((x) => x.worker_id === WK_OTHER);
+  const archived = list.filter((x) => x.worker_id === WK_ARCHIVED);
+  const rest = list.filter((x) => x.worker_id !== WK_OTHER && x.worker_id !== WK_ARCHIVED);
+  return rest.concat(other, archived);
 }
 
 export function workerBucketId() {

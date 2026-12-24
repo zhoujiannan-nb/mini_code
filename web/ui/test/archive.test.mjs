@@ -42,6 +42,23 @@ test("归档分桶出现在工作区菜单数据里", () => {
   assert.ok(ids.includes(WK_OTHER));
 });
 
+test("工作区分组显示顺序:普通工作区在前,其他在已归档上方", async () => {
+  // 后端按 updated_at DESC 返回,这里模拟「已归档」排在「其他」前面的真实情况
+  seed({
+    workers: [
+      { worker_id: "w-x", name: "项目线", builtin: false, sessions: 0 },
+      { worker_id: WK_ARCHIVED, name: "已归档", builtin: true, sessions: 1 },
+      { worker_id: WK_OTHER, name: "其他", builtin: false, reserved: true, sessions: 2 },
+    ],
+  });
+  assert.deepEqual(workerBuckets().map((w) => w.worker_id), ["w-x", WK_OTHER, WK_ARCHIVED]);
+  const root = mount();
+  await flush();
+  const names = Array.from(root.querySelectorAll(".wk-group-hd .wk-group-name")).map((el) => el.textContent);
+  assert.deepEqual(names, ["项目线", "其他", "已归档"], "侧边栏里「其他」排在「已归档」上面");
+  render(null, root);
+});
+
 test("会话行有归档按钮;普通桶里删除按钮提示先归档", async () => {
   seed();
   const root = mount();
@@ -146,11 +163,11 @@ test("侧栏默认展示多个工作区且全部折叠,点工作区展开并切�
   assert.equal(groups.length, 3, "多个工作区都列出来");
   assert.ok(groups.every((g) => !g.open), "默认全部折叠");
   assert.equal(root.querySelectorAll(".sess-item").length, 2, "折叠时会话节点仍在 DOM 里");
-  groups[0].querySelector(".wk-group-hd").click();
+  groups.find((g) => g.querySelector(".wk-group-hd").title === "其他").querySelector(".wk-group-hd").click();
   await flush();
   assert.equal(getState().expandedWorkers[WK_OTHER], true, "点组头展开");
   assert.equal(getState().worker, WK_OTHER, "展开的同时切为当前工作区");
-  assert.equal(root.querySelectorAll(".wk-group")[0].open, true);
+  assert.equal(root.querySelectorAll(".wk-group")[1].open, true);
   render(null, root);
 });
 
