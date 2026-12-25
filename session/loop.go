@@ -448,6 +448,20 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 				tokens = l.calibratedCount(messages)
 			}
 		}
+		if l.compactionTurn {
+			// A compaction request summarizes the existing history; if that history
+			// is already near or over the input budget (for example a session
+			// resumed after a previous overflow), trim it first so the summary
+			// request itself can reach the model.
+			if fitted, changed := l.fitCompactionContext(messages); changed {
+				messages = fitted
+				l.persistTurn(turn, messages)
+				tokens = l.calibratedCount(messages)
+				l.emitEvent(EventCompaction, turn, map[string]any{
+					"kind": "overflow-shrink", "phase": "done", "tokens": tokens,
+				})
+			}
+		}
 		if ctx.Err() != nil {
 			l.emitTaskEnd("interrupted", turn, "cancelled before compaction turn")
 			return &LoopResult{Interrupted: true, Messages: messages, Turns: turn}, nil
@@ -471,7 +485,7 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 		var lastLen int
 		callStart := time.Now()
 		argFeed := newArgsStreamer(l.onToolArgs)
-		resp, err := l.chatWithRetry(ctx, turn, messages, l.toToolSchemas(l.toolDefinitions), func(chunk provider.StreamChunk) {
+		streamFn := func(chunk provider.StreamChunk) {
 			argFeed.push(chunk.ToolCalls)
 			n := len(chunk.Content) + len(chunk.ReasoningContent)
 			if n < lastLen {
@@ -487,7 +501,15 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 			if flusher != nil {
 				flusher.push(chunk.Content, chunk.ReasoningContent)
 			}
-		})
+		}
+		var resp *provider.ChatResponse
+		var err error
+		if l.compactionTurn {
+			resp, err = l.chatWithRetry(ctx, turn, messages, l.toToolSchemas(l.toolDefinitions), streamFn,
+				provider.WithMaxTokens(compactionSummaryMaxTokens(l.client)))
+		} else {
+			resp, err = l.chatWithRetry(ctx, turn, messages, l.toToolSchemas(l.toolDefinitions), streamFn)
+		}
 		if flusher != nil {
 			flusher.stop()
 		}
@@ -496,14 +518,23 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 				l.emitTaskEnd("interrupted", turn, "cancelled during LLM call")
 				return &LoopResult{Interrupted: true, Messages: messages, Turns: turn}, nil
 			}
+			if isContextOverflowText(err.Error()) {
+				if next, ok := l.recoverFromOverflow(messages, turn); ok {
+					messages = next
+					l.persistTurn(turn, messages)
+					continue
+				}
+			}
 			l.emitTaskEnd("failed", turn, err.Error())
 			return &LoopResult{Success: false, Messages: messages, Turns: turn, Error: err.Error()}, nil
 		}
 		if resp.Error != "" {
-			if isContextOverflowText(resp.Error) && l.shrinkForOverflow(messages) {
-				l.emitEvent(EventCompaction, turn, map[string]any{"kind": "overflow-shrink", "phase": "done"})
-				l.persistTurn(turn, messages)
-				continue
+			if isContextOverflowText(resp.Error) {
+				if next, ok := l.recoverFromOverflow(messages, turn); ok {
+					messages = next
+					l.persistTurn(turn, messages)
+					continue
+				}
 			}
 			l.emitTaskEnd("failed", turn, resp.Error)
 			return &LoopResult{Success: false, Messages: messages, Turns: turn, Error: resp.Error}, nil
@@ -573,9 +604,9 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 				continue
 			}
 			after := l.countMessages(newMsgs)
-			if l.lastCompactionTokens > 0 && after >= l.lastCompactionTokens {
+			if !compactionMadeProgress(tokens, after) {
 				slog.Warn("compaction made no progress, disabling further compaction for this run",
-					"turn", turn, "after", after, "previous_after", l.lastCompactionTokens)
+					"turn", turn, "before", tokens, "after", after)
 				l.compactionBlocked = true
 			}
 			l.lastCompactionTokens = after
@@ -1259,11 +1290,152 @@ func (l *AgentLoop) shrinkForOverflow(messages []provider.Message) bool {
 	return shrunk
 }
 
-func (l *AgentLoop) chatWithRetry(ctx context.Context, turn int, messages []provider.Message, schemas []provider.ToolSchema, onChunk func(provider.StreamChunk)) (*provider.ChatResponse, error) {
+// compactionMadeProgress reports whether rebuilding the context after a summary
+// actually made it smaller than the compaction request itself. Comparing against
+// the pre-compaction size (not the previous compaction's post-size) matters:
+// a later summary may legitimately keep more recent context than an earlier one
+// while still shrinking the prompt dramatically.
+func compactionMadeProgress(before, after int) bool {
+	return before <= 0 || after < before
+}
+
+// fitCompactionContext keeps a compaction request within a safe fraction of the
+// model's input budget so the summary request itself does not overflow.
+func (l *AgentLoop) fitCompactionContext(messages []provider.Message) ([]provider.Message, bool) {
+	window := 0
+	if l.client != nil {
+		window = l.client.GetContextWindow()
+	}
+	// The local token estimator can under-count the provider's tokenizer and
+	// does not include the tool schemas or the summary completion budget. Keep a
+	// generous margin (78% of the window) so a compaction request fits on the
+	// first try even after a fresh restart with no calibration samples.
+	limit := InputBudgetFraction(window, 0.78)
+	if limit <= 0 || l.countMessages(messages) <= limit {
+		return messages, false
+	}
+	return l.fitMessagesToLimit(messages, limit)
+}
+
+// fitMessagesToLimit shrinks the in-flight history toward limit: first the cheap
+// in-place shrink (prune/truncate old tool text, age tool arguments), then, if
+// the history has already been trimmed to its minimum, drop the oldest messages
+// while keeping the system prompt and the newest tail. It never starts the
+// retained suffix on a bare tool result, which would be an orphan in the API.
+func (l *AgentLoop) fitMessagesToLimit(messages []provider.Message, limit int) ([]provider.Message, bool) {
+	if limit <= 0 || len(messages) == 0 {
+		return messages, false
+	}
+	before := l.countMessages(messages)
+	if before <= limit {
+		return messages, false
+	}
+	l.shrinkForOverflow(messages)
+	shrunk := l.countMessages(messages) < before
+	if l.countMessages(messages) <= limit {
+		return messages, shrunk
+	}
+	head := 0
+	if messages[0].Role == "system" {
+		head = 1
+	}
+	// Never drop the newest real user turn (and anything after it, such as
+	// in-flight tool results or a trailing compaction request). A compaction
+	// request is only useful if it still contains the current request; if that
+	// tail alone exceeds a tiny test/context budget, leaving the history
+	// unchanged is safer than sending a summary prompt with no user input.
+	tailStart := protectedTailStart(messages)
+	last := len(messages) - 1
+	for cut := head; cut <= tailStart && cut < last; cut++ {
+		if messages[cut].Role == "tool" || messages[cut].Role == "system" {
+			continue
+		}
+		candidate := make([]provider.Message, 0, len(messages)-cut+head)
+		candidate = append(candidate, messages[:head]...)
+		candidate = append(candidate, messages[cut:]...)
+		if l.countMessages(candidate) <= limit {
+			slog.Warn("context fit: dropped oldest messages",
+				"dropped", cut-head, "before", before, "after", l.countMessages(candidate), "limit", limit)
+			return candidate, true
+		}
+	}
+	// Last resort: keep the system prompt and the newest real turn, including
+	// any trailing compaction request.
+	if tailStart > head {
+		candidate := make([]provider.Message, 0, head+len(messages)-tailStart)
+		candidate = append(candidate, messages[:head]...)
+		candidate = append(candidate, messages[tailStart:]...)
+		if l.countMessages(candidate) < before {
+			slog.Warn("context fit: kept only system prompt and latest turn",
+				"dropped", tailStart-head, "before", before, "after", l.countMessages(candidate), "limit", limit)
+			return candidate, true
+		}
+	}
+	return messages, shrunk
+}
+
+// protectedTailStart returns the index of the newest real user message, skipping
+// trailing compaction instructions. Falling back to the newest non-system
+// message keeps unusual histories (e.g. only assistant/tool turns) usable.
+func protectedTailStart(messages []provider.Message) int {
+	end := len(messages)
+	for end > 0 && IsCompactRequest(messages[end-1]) {
+		end--
+	}
+	for i := end - 1; i >= 0; i-- {
+		if messages[i].Role == "user" {
+			return i
+		}
+	}
+	for i := end - 1; i >= 0; i-- {
+		if messages[i].Role != "system" {
+			return i
+		}
+	}
+	return 0
+}
+
+// recoverFromOverflow tries to rescue a request that the provider rejected for
+// exceeding the context window. During a compaction turn it trims harder and
+// retries the summary; during a normal turn it first shrinks in place, then
+// schedules an emergency compaction, and finally falls back to dropping the
+// oldest messages if compaction cannot run.
+func (l *AgentLoop) recoverFromOverflow(messages []provider.Message, turn int) ([]provider.Message, bool) {
+	if l.compactionTurn {
+		limit := l.countMessages(messages) * 3 / 4
+		if next, ok := l.fitMessagesToLimit(messages, limit); ok {
+			l.emitEvent(EventCompaction, turn, map[string]any{"kind": "overflow-shrink", "phase": "done"})
+			return next, true
+		}
+		return messages, false
+	}
+	if l.shrinkForOverflow(messages) {
+		l.emitEvent(EventCompaction, turn, map[string]any{"kind": "overflow-shrink", "phase": "done"})
+		return messages, true
+	}
+	if l.compactionOn && !l.compactionBlocked {
+		l.emitEvent(EventCompaction, turn, map[string]any{
+			"kind": "auto", "phase": "start", "tokens": l.countMessages(messages), "agent_instruction": false,
+		})
+		l.manualCompaction = false
+		l.compactOnly = false
+		messages = append(messages, BuildCompactRequest(""))
+		l.compactionTurn = true
+		return messages, true
+	}
+	limit := InputBudgetFraction(l.inputBudget(), 0.75)
+	if next, ok := l.fitMessagesToLimit(messages, limit); ok {
+		l.emitEvent(EventCompaction, turn, map[string]any{"kind": "overflow-shrink", "phase": "done"})
+		return next, true
+	}
+	return messages, false
+}
+
+func (l *AgentLoop) chatWithRetry(ctx context.Context, turn int, messages []provider.Message, schemas []provider.ToolSchema, onChunk func(provider.StreamChunk), opts ...provider.ChatOption) (*provider.ChatResponse, error) {
 	const maxAttempts = 3
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		resp, err := l.client.ChatStream(ctx, messages, schemas, onChunk)
+		resp, err := l.client.ChatStream(ctx, messages, schemas, onChunk, opts...)
 		if err == nil {
 			if attempt > 1 {
 				slog.Info("LLM call recovered after transient failure", "turn", turn, "attempt", attempt)
