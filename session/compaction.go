@@ -14,7 +14,7 @@ import (
 const (
 	compactInputFraction = 0.85
 
-	CompactKeepMessages = 3
+	CompactKeepMessages  = 3
 	CompactKeepMaxTokens = 20000
 )
 
@@ -182,7 +182,7 @@ func RebuildContextEst(messages []provider.Message, summary string, keep, budget
 			}
 			continue
 		}
-		if IsCompactRequest(m) || IsWorkerNotice(m) {
+		if IsCompactRequest(m) || IsWorkerNotice(m) || isTeamPolicyReminder(m) {
 			continue
 		}
 		history = append(history, m)

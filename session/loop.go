@@ -358,6 +358,22 @@ func (l *AgentLoop) autoCompactLimit() int {
 	return InputBudgetFraction(l.inputBudget(), compactInputFraction)
 }
 
+// withSystemPrompt replaces the leading system message with the current system
+// prompt (or prepends it when absent). Used after compaction rebuilds context.
+func withSystemPrompt(messages []provider.Message, systemPrompt string) []provider.Message {
+	if systemPrompt == "" {
+		return messages
+	}
+	if len(messages) > 0 && messages[0].Role == "system" {
+		messages[0] = provider.Message{Role: "system", Content: systemPrompt}
+		return messages
+	}
+	out := make([]provider.Message, 0, len(messages)+1)
+	out = append(out, provider.Message{Role: "system", Content: systemPrompt})
+	out = append(out, messages...)
+	return out
+}
+
 func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, history []provider.Message) (*LoopResult, error) {
 	resumeFromHistory := len(history) > 0 && IsCompactRequest(history[len(history)-1])
 	manualCompaction := IsCompactRequestText(userMessage)
@@ -603,6 +619,11 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 				}
 				continue
 			}
+			// Compaction is the point where the stale system head encoded in
+			// earlier turns is replaced by the current system prompt (for
+			// example reflecting a Team mode toggled mid-session). Team
+			// reminders are stripped by RebuildContextEst.
+			newMsgs = withSystemPrompt(newMsgs, systemPrompt)
 			after := l.countMessages(newMsgs)
 			if !compactionMadeProgress(tokens, after) {
 				slog.Warn("compaction made no progress, disabling further compaction for this run",

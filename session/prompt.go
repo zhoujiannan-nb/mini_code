@@ -32,6 +32,83 @@ Use the names returned by subagent, subagent_fork, or list_agents as owner when 
 
 Task changes do not end wait_agent calls, add inbox messages, or start idle agents. Use send_message when another agent needs to act on a task.`
 
+// Retiring the Team board only retracts its instructions; the tools themselves
+// disappear from the next request. The wording matches deepseek-harness.
+const teamPolicyRetiredReminder = `<system-reminder>
+The shared task board is no longer available. Its instructions no longer apply.
+</system-reminder>`
+
+// teamPolicyReminder is the user-role system-reminder appended to the tail of
+// an existing conversation when Team mode is toggled mid-session. Keeping it
+// out of the system head preserves the cached prefix; the next compaction
+// folds the current state back into the system prompt and drops reminders.
+func teamPolicyReminder(enabled bool) string {
+	if !enabled {
+		return teamPolicyRetiredReminder
+	}
+	return "<system-reminder>\n" +
+		"Agent Teams is now enabled in this session. The following collaboration policy applies from now on:\n\n" +
+		teamPolicy +
+		"\n</system-reminder>"
+}
+
+func isTeamPolicyReminder(m provider.Message) bool {
+	if m.Role != "user" {
+		return false
+	}
+	text := m.GetText()
+	return text == teamPolicyReminder(true) || text == teamPolicyReminder(false)
+}
+
+// teamPolicyReminderForHistory reports whether history needs a new Team policy
+// reminder to match want. A system head records the initial policy state and
+// later reminders override it. History without a system head (for example a
+// forked subagent) receives the fresh system prompt from the loop, so only an
+// explicit reminder mismatch needs another reminder.
+func teamPolicyReminderForHistory(history []provider.Message, want bool) (provider.Message, bool) {
+	if len(history) == 0 {
+		return provider.Message{}, false
+	}
+	state := want
+	known := false
+	if history[0].Role == "system" {
+		state = strings.Contains(history[0].GetText(), teamPolicy)
+		known = true
+	}
+	for _, m := range history {
+		if m.Role != "user" {
+			continue
+		}
+		text := m.GetText()
+		if text == teamPolicyReminder(true) {
+			state = true
+			known = true
+		} else if text == teamPolicyReminder(false) {
+			state = false
+			known = true
+		}
+	}
+	if !known || state == want {
+		return provider.Message{}, false
+	}
+	return provider.Message{Role: "user", Content: teamPolicyReminder(want)}, true
+}
+
+// appendTeamPolicyReminder inserts the reminder at the end of the conversation
+// but before trailing compaction requests, so a resumed compaction still sees
+// its instruction as the last message.
+func appendTeamPolicyReminder(history []provider.Message, reminder provider.Message) []provider.Message {
+	insertAt := len(history)
+	for insertAt > 0 && IsCompactRequest(history[insertAt-1]) {
+		insertAt--
+	}
+	out := make([]provider.Message, 0, len(history)+1)
+	out = append(out, history[:insertAt]...)
+	out = append(out, reminder)
+	out = append(out, history[insertAt:]...)
+	return out
+}
+
 type PromptBuilder struct {
 	agentConfig *agent.AgentConfig
 	Tools       *tools.ToolRegistry

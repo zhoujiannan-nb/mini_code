@@ -524,6 +524,9 @@ func (s *Session) Prompt(ctx context.Context, goal string, images []string, maxT
 			s.writeAhead--
 		}
 	}
+	if reminder, need := teamPolicyReminderForHistory(history, pb.teamPolicy); need {
+		history = appendTeamPolicyReminder(history, reminder)
+	}
 	s.mu.Unlock()
 	startPayload := map[string]any{"goal": goal, "images": len(images)}
 	if client != nil {
