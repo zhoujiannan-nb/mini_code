@@ -16,6 +16,7 @@ const (
 
 	wmSize          = 0x0005
 	wmDestroy       = 0x0002
+	wmGetMinMaxInfo = 0x0024
 	wmNCCalcSiz     = 0x0083
 	wmNCHitTest     = 0x0084
 	wmNCLButtonDown = 0x00A1
@@ -92,11 +93,29 @@ var (
 	procGetAsyncKeyState       = user32.NewProc("GetAsyncKeyState")
 	procSetTimer               = user32.NewProc("SetTimer")
 	procKillTimer              = user32.NewProc("KillTimer")
+	procMonitorFromWindow      = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW        = user32.NewProc("GetMonitorInfoW")
 	procDwmExtendFrame         = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmExtendFrameIntoClientArea")
 )
 
 type winRect struct{ l, t, r, b int32 }
 type ncCalcParams struct{ rgrc [3]winRect }
+type winPoint struct{ x, y int32 }
+type minMaxInfo struct {
+	ptReserved     winPoint
+	ptMaxSize      winPoint
+	ptMaxPosition  winPoint
+	ptMinTrackSize winPoint
+	ptMaxTrackSize winPoint
+}
+type monitorInfo struct {
+	cbSize    uint32
+	rcMonitor winRect
+	rcWork    winRect
+	dwFlags   uint32
+}
+
+const monitorDefaultToNearest = 2
 
 type framelessCtx struct {
 	hwnd   uintptr
@@ -159,6 +178,39 @@ func installFrameless(w *window) {
 	slog.Info("desktop: frameless title bar installed")
 }
 
+func applyWorkAreaMaxInfo(hwnd, lp uintptr) {
+	if lp == 0 {
+		return
+	}
+	mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	if mon == 0 {
+		return
+	}
+	var mi monitorInfo
+	mi.cbSize = uint32(unsafe.Sizeof(mi))
+	if r, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); r == 0 {
+		return
+	}
+	constrainMaxInfo(lpAsMinMaxInfo(lp), mi.rcWork, mi.rcMonitor, borderInset(hwnd))
+}
+
+func lpAsMinMaxInfo(lp uintptr) *minMaxInfo {
+	p := lp
+	return *(**minMaxInfo)(unsafe.Pointer(&p))
+}
+
+func constrainMaxInfo(mmi *minMaxInfo, work, monitor winRect, inset int32) {
+	w := work.r - work.l
+	h := work.b - work.t
+	if mmi == nil || w <= 0 || h <= 0 {
+		return
+	}
+	mmi.ptMaxPosition.x = work.l - monitor.l - inset
+	mmi.ptMaxPosition.y = work.t - monitor.t - inset
+	mmi.ptMaxSize.x = w + 2*inset
+	mmi.ptMaxSize.y = h + 2*inset
+}
+
 func zoomed(hwnd uintptr) bool {
 	r, _, _ := procIsZoomed.Call(hwnd)
 	return r != 0
@@ -219,6 +271,12 @@ func frameRootProc(ctx *framelessCtx, hwnd, msg, wp, lp uintptr) uintptr {
 				}
 			}
 		}
+	case wmGetMinMaxInfo:
+		r, _, _ := procCallWindowProcW.Call(ctx.orig, hwnd, msg, wp, lp)
+		if lp != 0 {
+			applyWorkAreaMaxInfo(hwnd, lp)
+		}
+		return r
 	case wmSize:
 		hookBrowserChildren(ctx)
 		z := zoomed(hwnd)

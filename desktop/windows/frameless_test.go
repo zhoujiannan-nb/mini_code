@@ -1,17 +1,111 @@
 package desktopwin
 
 import (
+	"runtime"
+	"syscall"
 	"testing"
 	"unsafe"
 
+	webview2 "github.com/jchv/go-webview2"
 	"golang.org/x/sys/windows"
 )
 
 var (
-	procCreateWindowExWTest = user32.NewProc("CreateWindowExW")
-	procDestroyWindowTest   = user32.NewProc("DestroyWindow")
-	procMoveWindowTest      = user32.NewProc("MoveWindow")
+	procCreateWindowExWTest  = user32.NewProc("CreateWindowExW")
+	procDestroyWindowTest    = user32.NewProc("DestroyWindow")
+	procMoveWindowTest       = user32.NewProc("MoveWindow")
+	procCreateDesktopWTest   = user32.NewProc("CreateDesktopW")
+	procSetThreadDesktopTest = user32.NewProc("SetThreadDesktop")
+	procCloseDesktopTest     = user32.NewProc("CloseDesktop")
+	procClientToScreenTest   = user32.NewProc("ClientToScreen")
 )
+
+type probeWebView struct {
+	webview2.WebView
+	evals int
+}
+
+func (p *probeWebView) Eval(string) { p.evals++ }
+
+func TestConstrainMaxInfo(t *testing.T) {
+	mmi := minMaxInfo{}
+	constrainMaxInfo(&mmi, winRect{l: 100, t: 50, r: 1000, b: 650}, winRect{l: 100, t: 0, r: 1000, b: 700}, 8)
+	if mmi.ptMaxPosition.x != -8 || mmi.ptMaxPosition.y != 42 {
+		t.Fatalf("ptMaxPosition = (%d,%d), 期望 (-8,42)", mmi.ptMaxPosition.x, mmi.ptMaxPosition.y)
+	}
+	if mmi.ptMaxSize.x != 916 || mmi.ptMaxSize.y != 616 {
+		t.Fatalf("ptMaxSize = (%d,%d), 期望 (916,616)", mmi.ptMaxSize.x, mmi.ptMaxSize.y)
+	}
+}
+
+func TestMaximizeKeepsTaskbarVisible(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	deskName, _ := windows.UTF16PtrFromString("mini_code_maximized_probe")
+	desk, _, _ := procCreateDesktopWTest.Call(uintptr(unsafe.Pointer(deskName)), 0, 0, 0, 0x10000000, 0)
+	if desk == 0 {
+		t.Skip("CreateDesktopW 不可用")
+	}
+	defer procCloseDesktopTest.Call(desk)
+	if r, _, _ := procSetThreadDesktopTest.Call(desk); r == 0 {
+		t.Skip("SetThreadDesktop 不可用")
+	}
+
+	cls, _ := windows.UTF16PtrFromString("Static")
+	title, _ := windows.UTF16PtrFromString("mini_code_maximized_probe")
+	hwnd, _, err := procCreateWindowExWTest.Call(
+		0, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(title)),
+		0x00CF0000, 100, 100, 640, 480, 0, 0, 0, 0)
+	if hwnd == 0 {
+		t.Skipf("CreateWindowExW 失败: %v", err)
+	}
+	defer procDestroyWindowTest.Call(hwnd)
+	st, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlStyleUP)
+	procSetWindowLongPtrW.Call(hwnd, gwlStyleUP, st&^uintptr(wsCaption))
+	procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoSize|swpNoMove|swpNoZOrder|swpFrameChanged)
+
+	cb := syscall.NewCallback(framelessWndproc)
+	orig, _, _ := procSetWindowLongPtrW.Call(hwnd, gwlWndprocUP, cb)
+	ctx := &framelessCtx{hwnd: hwnd, orig: orig, wv: &probeWebView{}, children: make(map[uintptr]uintptr)}
+	framelessState = ctx
+	defer func() {
+		framelessState = nil
+		procSetWindowLongPtrW.Call(hwnd, gwlWndprocUP, orig)
+	}()
+
+	procShowWindow.Call(hwnd, swShow)
+	procShowWindow.Call(hwnd, swMaximize)
+	if !zoomed(hwnd) {
+		t.Skip("探针窗口没有进入最大化状态")
+	}
+
+	var cr winRect
+	if r, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&cr))); r == 0 {
+		t.Skip("GetClientRect 失败")
+	}
+	pt := winPoint{}
+	if r, _, _ := procClientToScreenTest.Call(hwnd, uintptr(unsafe.Pointer(&pt))); r == 0 {
+		t.Skip("ClientToScreen 失败")
+	}
+	mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	var mi monitorInfo
+	mi.cbSize = uint32(unsafe.Sizeof(mi))
+	if r, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); r == 0 {
+		t.Skip("GetMonitorInfoW 失败")
+	}
+	clientRight, clientBottom := pt.x+cr.r, pt.y+cr.b
+	if clientBottom > mi.rcWork.b || clientRight > mi.rcWork.r || pt.x < mi.rcWork.l || pt.y < mi.rcWork.t {
+		t.Fatalf("最大化后的客户区 (%d,%d)-(%d,%d) 越出了工作区 (%d,%d)-(%d,%d)，会盖住任务栏",
+			pt.x, pt.y, clientRight, clientBottom,
+			mi.rcWork.l, mi.rcWork.t, mi.rcWork.r, mi.rcWork.b)
+	}
+	if pt.x != mi.rcWork.l || pt.y != mi.rcWork.t || clientRight != mi.rcWork.r || clientBottom != mi.rcWork.b {
+		t.Fatalf("最大化后的客户区 (%d,%d)-(%d,%d) 没有正好铺满工作区 (%d,%d)-(%d,%d)",
+			pt.x, pt.y, clientRight, clientBottom,
+			mi.rcWork.l, mi.rcWork.t, mi.rcWork.r, mi.rcWork.b)
+	}
+}
 
 func TestHitTestFrame(t *testing.T) {
 	const (
