@@ -726,17 +726,46 @@ test("render: 「摘要」抽屉(入口=上下文抽屉头)= 执行结果/相关
   assert.ok(!document.querySelector("#summary-panel.open"), "× 收起摘要");
 });
 
-test("render: 聊天头右上角恰好四颗按钮(子代理/后台/摘要/上下文),文案精简", async () => {
+test("render: 聊天头右上角恰好三颗按钮(环境/摘要/上下文),子代理+后台+团队已合并", async () => {
   await mountWithCtx();
-  const ids = ["btn-tasks", "btn-jobs", "btn-summary", "btn-rail"];
+  const ids = ["btn-env", "btn-summary", "btn-rail"];
   for (const id of ids) {
     const b = document.querySelector("#" + id);
     assert.ok(b, id + " 常驻可点");
     assert.ok(b.classList.contains("show"), id + " 默认可见");
   }
-  assert.equal(document.querySelector("#btn-sort"), null, "v3.1:排序按钮已移除");
+  for (const old of ["btn-tasks", "btn-jobs", "btn-team", "btn-sort"]) {
+    assert.equal(document.querySelector("#" + old), null, old + " 已合并/移除");
+  }
   const headText = document.querySelector(".chat-head").textContent;
   assert.doesNotMatch(headText, /个子智能体|个后台任务/, "长文案已精简");
+});
+
+test("render: 「环境」入口展开后是 子智能体/共享任务/后台任务 三行,点行折叠展开", async () => {
+  await mountWithCtx();
+  assert.equal(document.querySelector("#env-panel.open"), null, "默认收起");
+  document.querySelector("#btn-env").click();
+  await settle();
+  const panel = document.querySelector("#env-panel.open");
+  assert.ok(panel, "点环境展开合并面板");
+  const heads = Array.from(panel.querySelectorAll(".env-sec-head")).map((el) => el.textContent);
+  assert.equal(heads.length, 3, "三行:子智能体/共享任务/后台任务");
+  assert.match(heads[0], /子智能体/);
+  assert.match(heads[1], /共享任务/);
+  assert.match(heads[2], /后台任务/);
+  assert.ok(document.querySelector("#env-sec-children"), "子智能体行");
+  assert.ok(document.querySelector("#env-sec-team"), "共享任务行");
+  assert.ok(document.querySelector("#env-sec-jobs"), "后台任务行");
+
+  document.querySelector("#env-sec-team").click();
+  await settle();
+  assert.ok(document.querySelector("#team-panel.open"), "点共享任务行展开任务板");
+  assert.ok(document.querySelector("#env-panel.open"), "整个环境面板仍开着");
+
+  document.querySelector("#env-sec-jobs").click();
+  await settle();
+  assert.ok(document.querySelector("#jobs-panel.open"), "点后台任务行展开后台命令");
+  assert.equal(document.querySelector("#team-panel.open"), null, "同一时间只展开一个分区");
 });
 
 test("render: 聊天头「摘要」按钮开摘要抽屉,与上下文互斥", async () => {

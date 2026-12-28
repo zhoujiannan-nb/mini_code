@@ -41,7 +41,7 @@ function baseState(patch) {
     rows: [], run: { steps: [] }, approvals: {}, sessions: [], workers: [],
     children: [], jobs: [], toast: null, live: null, pending: null,
     userAvatar: "", agentAvatar: "", current: null, running: false, sending: false,
-    parentId: "", team: { enabled: false, tasks: [] }, teamOpen: false,
+    parentId: "", team: { enabled: false, tasks: [] }, envOpen: false, envSection: "",
   }, patch || {});
 }
 
@@ -84,16 +84,17 @@ const TEAM_VIEW = {
   ],
 };
 
-test("team: reset 清空团队面板与父子会话状态", () => {
+test("team: reset 清空环境面板与父子会话状态", () => {
   setState(baseState({
-    current: "s1", parentId: "p1", teamOpen: true,
+    current: "s1", parentId: "p1", envOpen: true, envSection: "team",
     team: { enabled: true, tasks: [{ id: "task-1" }] },
   }));
   dispatch({ type: "reset" });
   const st = getState();
   assert.equal(st.current, null);
   assert.equal(st.parentId, "");
-  assert.equal(st.teamOpen, false);
+  assert.equal(st.envOpen, false);
+  assert.equal(st.envSection, "");
   assert.deepEqual(st.team, { enabled: false, tasks: [] });
 });
 
@@ -106,13 +107,14 @@ test("team: selectSession 拉取团队投影并保存 parentId", async () => {
     })],
   ]);
   globalThis.fetch = fetchMock;
-  setState(baseState({ sessions: [ROOT_SESSION], current: "old", teamOpen: true, team: { enabled: false, tasks: [] } }));
+  setState(baseState({ sessions: [ROOT_SESSION], current: "old", envOpen: true, envSection: "team", team: { enabled: false, tasks: [] } }));
   await selectSession("s1");
   await settle();
   const st = getState();
   assert.equal(st.current, "s1");
   assert.equal(st.parentId, "");
-  assert.equal(st.teamOpen, false);
+  assert.equal(st.envOpen, false);
+  assert.equal(st.envSection, "");
   assert.equal(st.team.enabled, true);
   assert.equal(st.team.tasks.length, 3);
   assert.equal(fetchMock.callsTo("/team").length, 1, "选中会话后读取一次团队投影");
@@ -130,7 +132,7 @@ test("team: selectSession 拉取团队投影并保存 parentId", async () => {
   assert.equal(getState().parentId, "s1");
 });
 
-test("team: 顶部入口打开共享任务板并展示任务状态", async () => {
+test("team: 环境入口里的共享任务行打开任务板并展示任务状态", async () => {
   const fetchMock = makeFetch([
     [/^\/api\/sessions\/s1\/team$/, () => jsonResponse(TEAM_VIEW)],
   ]);
@@ -138,23 +140,34 @@ test("team: 顶部入口打开共享任务板并展示任务状态", async () =>
   document.body.innerHTML = "";
   setState(baseState({
     sessions: [ROOT_SESSION], current: "s1", currentRole: "build",
-    parentId: "", teamOpen: false, team: { enabled: false, tasks: [] },
+    parentId: "", envOpen: false, envSection: "", team: { enabled: false, tasks: [] },
   }));
   mount(ChatHead);
   await settle();
 
-  const btn = document.querySelector("#btn-team");
-  assert.ok(btn, "根会话显示团队入口");
-  assert.equal(document.querySelector("#team-panel.open"), null, "默认收起");
+  const btn = document.querySelector("#btn-env");
+  assert.ok(btn, "根会话显示环境合并入口");
+  assert.equal(document.querySelector("#env-panel.open"), null, "默认收起");
+  assert.equal(document.querySelector("#env-sec-team"), null, "未展开时不渲染分区");
   btn.click();
   await settle();
   await settle();
 
-  assert.equal(getState().teamOpen, true);
-  const panel = document.querySelector("#team-panel.open");
-  assert.ok(panel, "点击后任务板展开");
-  assert.equal(getState().team.enabled, true);
+  assert.equal(getState().envOpen, true);
+  const env = document.querySelector("#env-panel.open");
+  assert.ok(env, "点击后环境面板展开");
+  const sec = document.querySelector("#env-sec-team");
+  assert.ok(sec, "根会话有「共享任务」行");
+  assert.equal(document.querySelector("#team-panel.open"), null, "共享任务分区默认未展开");
+  assert.equal(getState().team.enabled, true, "打开环境时已拉取团队投影");
   assert.equal(document.querySelector("#team-count").textContent, "3");
+
+  sec.click();
+  await settle();
+  await settle();
+  assert.equal(getState().envSection, "team");
+  const panel = document.querySelector("#team-panel.open");
+  assert.ok(panel, "点共享任务行后任务板展开");
   assert.ok(document.querySelector("#team-toggle").classList.contains("on"));
   assert.equal(document.querySelector("#team-toggle").textContent, "已开启");
   assert.match(document.querySelector("#team-stat").textContent, /3 项 · 进行中 1 · 可认领 1 · 完成 0/);
@@ -187,7 +200,7 @@ test("team: 切换开关调用 POST 并更新面板", async () => {
   document.body.innerHTML = "";
   setState(baseState({
     sessions: [ROOT_SESSION], current: "s1", currentRole: "build",
-    parentId: "", teamOpen: true, team: TEAM_VIEW,
+    parentId: "", envOpen: true, envSection: "team", team: TEAM_VIEW,
   }));
   mount(ChatHead);
   await settle();
@@ -224,25 +237,29 @@ test("team: 切换失败时保留状态并弹出错误提示", async () => {
   assert.match(getState().toast.msg, /change Team mode from the root Session/);
 });
 
-test("team: 子会话与 super 会话不显示团队入口", async () => {
+test("team: 子会话与 super 会话的环境面板里不显示共享任务行", async () => {
   document.body.innerHTML = "";
   setState(baseState({
     sessions: [ROOT_SESSION, CHILD_SESSION], current: "s2", currentRole: "work",
-    parentId: "s1", team: TEAM_VIEW,
+    parentId: "s1", envOpen: true, envSection: "children", team: TEAM_VIEW,
   }));
   mount(ChatHead);
   await settle();
-  assert.equal(document.querySelector("#btn-team"), null, "子会话隐藏入口");
+  assert.ok(document.querySelector("#env-sec-children"), "子会话仍有子智能体/后台任务");
+  assert.ok(document.querySelector("#env-sec-jobs"), "子会话仍有后台任务");
+  assert.equal(document.querySelector("#env-sec-team"), null, "子会话隐藏共享任务行");
+  assert.equal(document.querySelector("#team-panel"), null, "子会话不渲染团队面板");
   assert.ok(document.querySelector("#btn-back-parent.show"), "子会话显示返回父会话");
 
   document.body.innerHTML = "";
   setState(baseState({
     sessions: [ROOT_SESSION], current: "s1", currentRole: "super",
-    parentId: "", team: TEAM_VIEW,
+    parentId: "", envOpen: true, envSection: "children", team: TEAM_VIEW,
   }));
   mount(ChatHead);
   await settle();
-  assert.equal(document.querySelector("#btn-team"), null, "super 会话隐藏入口");
+  assert.equal(document.querySelector("#env-sec-team"), null, "super 会话隐藏共享任务行");
+  assert.equal(document.querySelector("#team-panel"), null, "super 会话不渲染团队面板");
 });
 
 test("team: team_task_* 工具结束后刷新任务板，其它工具不刷新", async () => {

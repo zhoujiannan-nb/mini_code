@@ -67,14 +67,8 @@ export function App() {
       if (st.workerCtxMenu && !t.closest("#worker-ctx-menu")) {
         setState({ workerCtxMenu: null });
       }
-      if (st.tasksOpen && !t.closest("#tasks-panel") && !t.closest("#btn-tasks")) {
-        setState({ tasksOpen: false });
-      }
-      if (st.jobsOpen && !t.closest("#jobs-panel") && !t.closest("#btn-jobs")) {
-        setState({ jobsOpen: false });
-      }
-      if (st.teamOpen && !t.closest("#team-panel") && !t.closest("#btn-team")) {
-        setState({ teamOpen: false });
+      if (st.envOpen && !t.closest("#env-panel") && !t.closest("#btn-env")) {
+        setState({ envOpen: false });
       }
       if (t.closest && t.closest("[data-uav]")) {
         setState({ avatarOpen: true });

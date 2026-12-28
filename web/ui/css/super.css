@@ -225,8 +225,29 @@
   background: var(--accent-l); border-color: var(--accent-b); color: var(--accent-t); font-weight: 600;
 }
 
+/* 环境合并面板:子智能体 / 共享任务 / 后台任务 折叠进一个入口 */
+.env-panel { width: 520px; max-height: 560px; padding: 6px; }
+.env-menu { display: flex; flex-direction: column; }
+.env-sec + .env-sec { border-top: 1px solid var(--border); }
+.env-sec-head {
+  display: flex; align-items: center; gap: 8px; padding: 9px 10px;
+  border-radius: 8px; cursor: pointer; user-select: none;
+  font-size: 13.5px; color: var(--text);
+}
+.env-sec-head:hover { background: var(--hover); }
+.env-sec-title { flex: 1 1 auto; min-width: 0; }
+.env-sec.open > .env-sec-head { color: var(--title, var(--text)); font-weight: 700; }
+.env-sec-head .tb-n {
+  flex: 0 0 auto; font-size: 12px; font-weight: 600; color: var(--text2);
+  background: var(--hover); border-radius: 999px; padding: 0 7px;
+  line-height: 19px; min-width: 20px; text-align: center;
+}
+.env-sec-head .tb-n.hot { color: var(--amber-t, #b45309); background: var(--amber-l, rgba(245, 158, 11, .12)); }
+.env-chev { flex: 0 0 auto; color: var(--text3); font-size: 15px; line-height: 1; transition: transform .15s; }
+.env-sec.open > .env-sec-head .env-chev { transform: rotate(90deg); }
+.env-sec-body { padding: 2px 2px 8px; }
+
 /* Team shared task board panel */
-.team-panel { width: 520px; max-height: 520px; }
 .team-panel-body { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px 14px; }
 .team-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .team-title { font-size: 13px; font-weight: 700; color: var(--title, var(--text)); }

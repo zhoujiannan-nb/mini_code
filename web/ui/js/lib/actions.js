@@ -157,7 +157,7 @@ export async function selectSession(id) {
   selectToken = token;
   setState({
     current: id, live: null, pending: null, jumpTick: getState().jumpTick + 1,
-    parentId: "", teamOpen: false, team: { enabled: false, tasks: [] },
+    parentId: "", envOpen: false, envSection: "", team: { enabled: false, tasks: [] },
   });
   try {
     const data = await api(ROUTES.session(id));
@@ -198,9 +198,9 @@ export async function selectSession(id) {
       running: !!s.active,
       tokens: data.tokens || 0,
       usageTokens: data.usage_tokens || 0,
-      tasksOpen: false,
+      envOpen: false,
+      envSection: "",
       parentId: s.parent_id || "",
-      teamOpen: false,
       team: { enabled: false, tasks: [] },
     });
     followSessionWorker(s.worker_id || "");
@@ -790,7 +790,7 @@ export async function clearJobs() {
     await api(ROUTES.jobClear(getState().current), { method: "POST" });
   } catch (e) { toast("清除失败:" + e.message, "err"); return; }
   await loadJobs();
-  if (!(getState().jobs || []).length) setState({ jobsOpen: false });
+  if (!(getState().jobs || []).length) setState({ envOpen: false });
   loadSessions();
 }
 

@@ -36,7 +36,7 @@ export function TasksPanel() {
       return html`<div class="task-item" data-id=${c.session_id} title=${tip} key=${c.session_id}
         onClick=${(e) => {
           if (e.target.classList.contains("task-stop")) return;
-          setState({ tasksOpen: false });
+          setState({ envOpen: false });
           selectSession(c.session_id);
         }}>
         <span class=${"s " + dot}></span>

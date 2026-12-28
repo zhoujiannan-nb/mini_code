@@ -65,14 +65,13 @@ export function ChatHead() {
   const current = useStore((s) => s.current);
   const sessions = useStore((s) => s.sessions);
   const children = useStore((s) => s.children);
-  const tasksOpen = useStore((s) => s.tasksOpen);
-  const jobsOpen = useStore((s) => s.jobsOpen);
+  const envOpen = useStore((s) => s.envOpen);
+  const envSection = useStore((s) => s.envSection);
   const ctxOpen = useStore((s) => s.ctxOpen);
   const summaryOpen = useStore((s) => s.summaryOpen);
   const storedParentId = useStore((s) => s.parentId);
   const currentRole = useStore((s) => s.currentRole);
   const team = useStore((s) => s.team) || { enabled: false, tasks: [] };
-  const teamOpen = useStore((s) => s.teamOpen);
 
   const cur = (sessions || []).find((s) => s.session_id === current);
   const parentId = (cur && cur.parent_id) || storedParentId || "";
@@ -81,9 +80,36 @@ export function ChatHead() {
   const teamTasks = Array.isArray(team.tasks) ? team.tasks : [];
   const title = current ? (cur ? (cur.title || "会话 " + current.slice(0, 8)) : "会话 " + current.slice(0, 8)) : "新会话";
 
-  const runningKids = (children || []).filter((c) => c.active).length;
+  const kids = children || [];
+  const runningKids = kids.filter((c) => c.active).length;
   const jobsRunning = cur ? (cur.jobs_running || 0) : 0;
   const jobsTotal = cur ? (cur.jobs_total || 0) : 0;
+  const teamActive = teamTasks.filter((t) => t.status === "in_progress").length;
+  const envActive = runningKids + jobsRunning + teamActive;
+
+  const loadEnv = () => {
+    loadChildren();
+    loadJobs();
+    if (showTeam) loadTeam();
+  };
+
+  const toggleEnv = () => {
+    const st = getState();
+    if (st.envOpen) { setState({ envOpen: false }); return; }
+    let sec = st.envSection || "children";
+    if (sec === "team" && !showTeam) sec = "children";
+    setState({ envOpen: true, envSection: sec });
+    loadEnv();
+  };
+
+  const toggleEnvSection = (sec) => {
+    const st = getState();
+    if (st.envSection === sec) { setState({ envSection: "" }); return; }
+    setState({ envSection: sec });
+    if (sec === "children") loadChildren();
+    else if (sec === "jobs") loadJobs();
+    else if (sec === "team" && showTeam) loadTeam();
+  };
 
   return html`<div class="chat-head">
     ${isFramelessUi() ? html`<${ModelChips} />` : null}
@@ -94,34 +120,16 @@ export function ChatHead() {
     ${current ? null : html`<span id="chat-sub" class="chat-sub">发送后自动保存会话<span class="sub-info"
       title="第一条消息发出时自动创建会话并保存到左侧历史列表,不用手动保存">ⓘ</span></span>`}
     <span class="spacer"></span>
-    <button class="tasks-btn show" id="btn-tasks" title="子代理:该会话派遣的子任务"
-      onClick=${() => { const open = !getState().tasksOpen; setState({ tasksOpen: open }); if (open) loadChildren(); }}>
-      <svg class="tb-ico" viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="9" cy="8" r="3.2" />
-        <path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5" />
-        <circle cx="17" cy="9" r="2.4" />
-        <path d="M15.5 14.4c2.3.3 3.9 1.9 4.4 4.3" />
-      </svg>
-      <span class=${"tb-n" + (runningKids ? " hot" : "")} id="tasks-count">${runningKids > 0 ? runningKids : (children || []).length}</span> 子代理
-    </button>
-    <button class="tasks-btn show" id="btn-jobs" title="后台命令:运行中/已完成,可停止"
-      onClick=${() => { const open = !getState().jobsOpen; setState({ jobsOpen: open }); if (open) loadJobs(); }}>
+    <button class=${"tasks-btn show" + (envOpen ? " on" : "")} id="btn-env"
+      title="环境:子智能体 / 共享任务 / 后台任务(合并入口)"
+      onClick=${toggleEnv}>
       <svg class="tb-ico" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M12 3.5 21 8l-9 4.5L3 8Z" />
         <path d="M3 12.5 12 17l9-4.5" />
         <path d="M3 16.5 12 21l9-4.5" />
       </svg>
-      <span class=${"tb-n" + (jobsRunning ? " hot" : "")} id="jobs-count">${jobsRunning > 0 ? jobsRunning : jobsTotal}</span> 后台
+      环境${envActive > 0 ? html`<span class="tb-n hot" id="env-count">${envActive}</span>` : null}
     </button>
-    ${showTeam ? html`<button class=${"tasks-btn show" + (teamOpen ? " on" : "")} id="btn-team"
-      title="团队任务板:Lead 与子代理共享的任务 / 状态 / 依赖 / 写入域"
-      onClick=${() => { const open = !getState().teamOpen; setState({ teamOpen: open }); if (open) loadTeam(); }}>
-      <svg class="tb-ico" viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
-        <path d="M8 9.5h8" /><path d="M8 13h5" /><path d="M8 16.5h3" />
-      </svg>
-      <span class=${"tb-n" + (team.enabled ? " hot" : "")} id="team-count">${teamTasks.length}</span> 团队
-    </button>` : null}
     <button class=${"tasks-btn show" + (summaryOpen ? " on" : "")} id="btn-summary"
       title="摘要:本会话执行结果 / 相关文件 / 性能指标" onClick=${() => toggleSummaryPanel()}>
       <svg class="tb-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -138,14 +146,33 @@ export function ChatHead() {
       </svg>
       上下文
     </button>
-    <div class=${"tasks-panel" + (tasksOpen ? " open" : "")} id="tasks-panel">
-      ${tasksOpen ? html`<${TasksPanel} />` : null}
-    </div>
-    <div class=${"tasks-panel" + (jobsOpen ? " open" : "")} id="jobs-panel">
-      ${jobsOpen ? html`<${JobsPanel} />` : null}
-    </div>
-    <div class=${"tasks-panel team-panel" + (teamOpen ? " open" : "")} id="team-panel">
-      ${teamOpen ? html`<${TeamPanel} />` : null}
+    <div class=${"tasks-panel env-panel" + (envOpen ? " open" : "")} id="env-panel">
+      ${envOpen ? html`<div class="env-menu">
+        <div class=${"env-sec" + (envSection === "children" ? " open" : "")} id="tasks-panel" data-sec="children">
+          <div class="env-sec-head" id="env-sec-children" onClick=${() => toggleEnvSection("children")}>
+            <span class="env-sec-title">子智能体</span>
+            <span class=${"tb-n" + (runningKids ? " hot" : "")} id="tasks-count">${runningKids > 0 ? runningKids : kids.length}</span>
+            <span class="env-chev">›</span>
+          </div>
+          ${envSection === "children" ? html`<div class="env-sec-body"><${TasksPanel} /></div>` : null}
+        </div>
+        ${showTeam ? html`<div class=${"env-sec" + (envSection === "team" ? " open" : "")} id="team-panel" data-sec="team">
+          <div class="env-sec-head" id="env-sec-team" onClick=${() => toggleEnvSection("team")}>
+            <span class="env-sec-title">共享任务</span>
+            <span class=${"tb-n" + (team.enabled ? " hot" : "")} id="team-count">${teamTasks.length}</span>
+            <span class="env-chev">›</span>
+          </div>
+          ${envSection === "team" ? html`<div class="env-sec-body"><${TeamPanel} /></div>` : null}
+        </div>` : null}
+        <div class=${"env-sec" + (envSection === "jobs" ? " open" : "")} id="jobs-panel" data-sec="jobs">
+          <div class="env-sec-head" id="env-sec-jobs" onClick=${() => toggleEnvSection("jobs")}>
+            <span class="env-sec-title">后台任务</span>
+            <span class=${"tb-n" + (jobsRunning ? " hot" : "")} id="jobs-count">${jobsRunning > 0 ? jobsRunning : jobsTotal}</span>
+            <span class="env-chev">›</span>
+          </div>
+          ${envSection === "jobs" ? html`<div class="env-sec-body"><${JobsPanel} /></div>` : null}
+        </div>
+      </div>` : null}
     </div>
   </div>`;
 }
