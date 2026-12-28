@@ -2,7 +2,7 @@ import { ROUTES } from "./api.js";
 import { dispatch, getState, setState, toast, update } from "./store.js";
 import {
   resyncRunning, loadSessions,
-  scheduleListRefresh, updateTokenUsage, rememberCacheHit, loadContext,
+  scheduleListRefresh, updateTokenUsage, rememberCacheHit, loadContext, loadTeam,
 } from "./actions.js";
 
 let esRef = null;      
@@ -51,6 +51,10 @@ export function disconnectEvents() {
 export function onEvent(m) {
   const state = getState();
   dispatch({ type: "sse", msg: m });
+
+  if (m.kind === "tool_end" && String(m.tool_name || "").startsWith("team_task_")) {
+    loadTeam();
+  }
 
   const mine = !m.session_id || m.session_id === state.current;
 

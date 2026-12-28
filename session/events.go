@@ -25,6 +25,11 @@ const (
 	EventPolicyObserve = "policy/observe"
 
 	EventPersistFailed = "persist/failed"
+
+	// Durable Team task board records live in the root Session's event log and
+	// are retained by ledger pruning because they are authoritative state.
+	EventTeamMode = "team/mode"
+	EventTeamTask = "team/task"
 )
 
 type EventRecord struct {
@@ -82,12 +87,26 @@ func (s *SessionStore) AppendEvent(sessionID, typ string, turn int, payload any)
 }
 
 func (s *SessionStore) PruneEvents(before time.Time) (int64, error) {
-	res, err := s.db.Execute("DELETE FROM session_event WHERE created_at < ?", before.Format(time.RFC3339Nano))
+	res, err := s.db.Execute(
+		"DELETE FROM session_event WHERE created_at < ? AND type NOT IN (?, ?)",
+		before.Format(time.RFC3339Nano), EventTeamMode, EventTeamTask)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+// ListTeamEvents returns every durable Team mode/task record of one root
+// Session in log order.
+func (s *SessionStore) ListTeamEvents(sessionID string) ([]EventRecord, error) {
+	rows, err := s.db.FetchAll(
+		"SELECT seq, type, turn, payload, created_at FROM session_event WHERE session_id = ? AND type IN (?, ?) ORDER BY seq ASC",
+		sessionID, EventTeamMode, EventTeamTask)
+	if err != nil {
+		return nil, err
+	}
+	return rowsToEvents(rows)
 }
 
 func (s *SessionStore) PruneOrphans(olderThan time.Time) (events, messages int64, err error) {

@@ -155,7 +155,10 @@ let selectToken = null;
 export async function selectSession(id) {
   const token = {};
   selectToken = token;
-  setState({ current: id, live: null, pending: null, jumpTick: getState().jumpTick + 1 });
+  setState({
+    current: id, live: null, pending: null, jumpTick: getState().jumpTick + 1,
+    parentId: "", teamOpen: false, team: { enabled: false, tasks: [] },
+  });
   try {
     const data = await api(ROUTES.session(id));
     if (getState().current !== id || selectToken !== token) return; 
@@ -196,9 +199,13 @@ export async function selectSession(id) {
       tokens: data.tokens || 0,
       usageTokens: data.usage_tokens || 0,
       tasksOpen: false,
+      parentId: s.parent_id || "",
+      teamOpen: false,
+      team: { enabled: false, tasks: [] },
     });
     followSessionWorker(s.worker_id || "");
     loadChildren();
+    loadTeam();
     const lu = data.last_usage;
     if (lu && (lu.prompt > 0 || lu.completion > 0)) {
       setState({ cacheHit: { prompt: lu.prompt, cached: lu.cached, reported: !!lu.reported }, speed: lu.speed || 0, speedAccurate: true });
@@ -723,6 +730,47 @@ export async function loadJobs() {
     const r = await api(ROUTES.jobs(state.current));
     setState({ jobs: r.jobs || [] });
   } catch (e) { setState({ jobs: [] }); }
+}
+
+function teamStateOf(r) {
+  return {
+    enabled: !!(r && r.enabled),
+    tasks: (r && Array.isArray(r.tasks)) ? r.tasks : [],
+    failure: (r && r.failure) || "",
+  };
+}
+
+export async function loadTeam() {
+  const id = getState().current;
+  if (!id) { setState({ team: { enabled: false, tasks: [], failure: "" } }); return null; }
+  try {
+    const r = await api(ROUTES.team(id));
+    if (getState().current !== id) return null;
+    const team = teamStateOf(r);
+    setState({ team });
+    return team;
+  } catch (e) {
+    if (getState().current === id) {
+      setState({ team: { enabled: false, tasks: [], failure: "任务板加载失败:" + (e && e.message ? e.message : String(e)) } });
+    }
+    return null;
+  }
+}
+
+export async function setTeamEnabled(enabled) {
+  const id = getState().current;
+  if (!id) return null;
+  try {
+    const r = await postJSON(ROUTES.team(id), { enabled: !!enabled });
+    if (getState().current !== id) return null;
+    const team = teamStateOf(r);
+    setState({ team });
+    toast(team.enabled ? "团队模式已开启(下次代理步骤生效)" : "团队模式已关闭", "ok");
+    return team;
+  } catch (e) {
+    toast("切换团队模式失败:" + (e && e.message ? e.message : String(e)), "err");
+    return null;
+  }
 }
 
 export async function killJob(id) {

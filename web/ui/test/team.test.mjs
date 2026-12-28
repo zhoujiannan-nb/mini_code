@@ -1,0 +1,290 @@
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+
+import { document, window, flush } from "./helpers/dom.mjs";
+import { h, render } from "preact";
+
+import { ChatHead } from "../js/components/Topbar.js";
+import { selectSession, loadTeam, setTeamEnabled } from "../js/lib/actions.js";
+import { getState, setState, initialState, dispatch } from "../js/lib/store.js";
+import { onEvent } from "../js/lib/sse.js";
+
+const settle = async () => { for (let i = 0; i < 8; i++) await flush(); };
+
+let roots = [];
+after(() => {
+  for (const root of roots) { try { render(null, root); } catch (e) {} }
+  roots = [];
+  try { window.close(); } catch (e) {}
+});
+
+function jsonResponse(data, status = 200, statusText = "OK") {
+  return { ok: status < 400, status, statusText, json: async () => data };
+}
+
+function makeFetch(routes) {
+  const calls = [];
+  const fn = async (url, opts = {}) => {
+    calls.push({ url: String(url), opts });
+    for (const [pattern, handler] of routes) {
+      if (pattern.test(String(url))) return handler(String(url), opts);
+    }
+    return jsonResponse({});
+  };
+  fn.calls = calls;
+  fn.callsTo = (needle) => calls.filter((c) => c.url.includes(needle));
+  return fn;
+}
+
+function baseState(patch) {
+  return Object.assign({}, initialState, {
+    rows: [], run: { steps: [] }, approvals: {}, sessions: [], workers: [],
+    children: [], jobs: [], toast: null, live: null, pending: null,
+    userAvatar: "", agentAvatar: "", current: null, running: false, sending: false,
+    parentId: "", team: { enabled: false, tasks: [] }, teamOpen: false,
+  }, patch || {});
+}
+
+function mount(Component, props) {
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  roots.push(root);
+  render(h(Component, props || {}), root);
+  return root;
+}
+
+const ROOT_SESSION = {
+  session_id: "s1", title: "团队根会话", status: "idle", active: false,
+  agent_role: "build", mode: "full", model: "m1", work_dir: "D:\\work\\s1",
+  parent_id: "", worker_id: "w-other",
+};
+
+const CHILD_SESSION = Object.assign({}, ROOT_SESSION, {
+  session_id: "s2", title: "子代理", agent_role: "work", parent_id: "s1",
+});
+
+const TEAM_VIEW = {
+  enabled: true,
+  tasks: [
+    {
+      id: "task-1", revision: 2, subject: "实现任务板", description: "把共享任务板做出来",
+      status: "in_progress", ownerId: "s2", ownerName: "builder",
+      blockedBy: [], writeScopes: ["internal/team"], ready: false,
+      writeScopeWarnings: ["write scopes overlap with task-2"],
+    },
+    {
+      id: "task-2", revision: 1, subject: "写测试", description: "覆盖整条链路",
+      status: "pending", blockedBy: ["task-1"], writeScopes: [],
+      ready: false, writeScopeWarnings: [],
+    },
+    {
+      id: "task-3", revision: 1, subject: "收尾", description: "",
+      status: "pending", blockedBy: [], writeScopes: [], ready: true, writeScopeWarnings: [],
+    },
+  ],
+};
+
+test("team: reset 清空团队面板与父子会话状态", () => {
+  setState(baseState({
+    current: "s1", parentId: "p1", teamOpen: true,
+    team: { enabled: true, tasks: [{ id: "task-1" }] },
+  }));
+  dispatch({ type: "reset" });
+  const st = getState();
+  assert.equal(st.current, null);
+  assert.equal(st.parentId, "");
+  assert.equal(st.teamOpen, false);
+  assert.deepEqual(st.team, { enabled: false, tasks: [] });
+});
+
+test("team: selectSession 拉取团队投影并保存 parentId", async () => {
+  const fetchMock = makeFetch([
+    [/^\/api\/sessions\/s1\/children$/, () => jsonResponse([])],
+    [/^\/api\/sessions\/s1\/team$/, () => jsonResponse(TEAM_VIEW)],
+    [/^\/api\/sessions\/s1$/, () => jsonResponse({
+      session: ROOT_SESSION, messages: [], tokens: 0, context_window: 1000, last_usage: null,
+    })],
+  ]);
+  globalThis.fetch = fetchMock;
+  setState(baseState({ sessions: [ROOT_SESSION], current: "old", teamOpen: true, team: { enabled: false, tasks: [] } }));
+  await selectSession("s1");
+  await settle();
+  const st = getState();
+  assert.equal(st.current, "s1");
+  assert.equal(st.parentId, "");
+  assert.equal(st.teamOpen, false);
+  assert.equal(st.team.enabled, true);
+  assert.equal(st.team.tasks.length, 3);
+  assert.equal(fetchMock.callsTo("/team").length, 1, "选中会话后读取一次团队投影");
+
+  // 子会话记录 parentId，供顶栏隐藏团队入口与返回父会话。
+  globalThis.fetch = makeFetch([
+    [/^\/api\/sessions\/s2\/children$/, () => jsonResponse([])],
+    [/^\/api\/sessions\/s2\/team$/, () => jsonResponse(TEAM_VIEW)],
+    [/^\/api\/sessions\/s2$/, () => jsonResponse({
+      session: CHILD_SESSION, messages: [], tokens: 0, context_window: 1000, last_usage: null,
+    })],
+  ]);
+  await selectSession("s2");
+  await settle();
+  assert.equal(getState().parentId, "s1");
+});
+
+test("team: 顶部入口打开共享任务板并展示任务状态", async () => {
+  const fetchMock = makeFetch([
+    [/^\/api\/sessions\/s1\/team$/, () => jsonResponse(TEAM_VIEW)],
+  ]);
+  globalThis.fetch = fetchMock;
+  document.body.innerHTML = "";
+  setState(baseState({
+    sessions: [ROOT_SESSION], current: "s1", currentRole: "build",
+    parentId: "", teamOpen: false, team: { enabled: false, tasks: [] },
+  }));
+  mount(ChatHead);
+  await settle();
+
+  const btn = document.querySelector("#btn-team");
+  assert.ok(btn, "根会话显示团队入口");
+  assert.equal(document.querySelector("#team-panel.open"), null, "默认收起");
+  btn.click();
+  await settle();
+  await settle();
+
+  assert.equal(getState().teamOpen, true);
+  const panel = document.querySelector("#team-panel.open");
+  assert.ok(panel, "点击后任务板展开");
+  assert.equal(getState().team.enabled, true);
+  assert.equal(document.querySelector("#team-count").textContent, "3");
+  assert.ok(document.querySelector("#team-toggle").classList.contains("on"));
+  assert.equal(document.querySelector("#team-toggle").textContent, "已开启");
+  assert.match(document.querySelector("#team-stat").textContent, /3 项 · 进行中 1 · 可认领 1 · 完成 0/);
+
+  const tasks = document.querySelectorAll("#team-panel .team-task");
+  assert.equal(tasks.length, 3);
+  const first = tasks[0];
+  assert.match(first.textContent, /task-1 · r2/);
+  assert.match(first.textContent, /实现任务板/);
+  assert.match(first.textContent, /进行中/);
+  assert.match(first.textContent, /builder/);
+  assert.match(first.textContent, /写入域 internal\/team/);
+  assert.match(first.textContent, /write scopes overlap with task-2/);
+  assert.match(first.textContent, /把共享任务板做出来/);
+  assert.match(tasks[1].textContent, /待处理/);
+  assert.match(tasks[1].textContent, /未认领/);
+  assert.match(tasks[1].textContent, /依赖 task-1/);
+  assert.match(tasks[2].textContent, /可认领/);
+});
+
+test("team: 切换开关调用 POST 并更新面板", async () => {
+  const offView = { enabled: false, tasks: TEAM_VIEW.tasks };
+  const fetchMock = makeFetch([
+    [/^\/api\/sessions\/s1\/team$/, (url, opts) => {
+      if (opts && opts.method === "POST") return jsonResponse(offView);
+      return jsonResponse(TEAM_VIEW);
+    }],
+  ]);
+  globalThis.fetch = fetchMock;
+  document.body.innerHTML = "";
+  setState(baseState({
+    sessions: [ROOT_SESSION], current: "s1", currentRole: "build",
+    parentId: "", teamOpen: true, team: TEAM_VIEW,
+  }));
+  mount(ChatHead);
+  await settle();
+
+  const toggle = document.querySelector("#team-toggle");
+  assert.ok(toggle);
+  toggle.click();
+  await settle();
+  await settle();
+
+  const posts = fetchMock.calls.filter((c) => c.opts && c.opts.method === "POST" && c.url.includes("/team"));
+  assert.equal(posts.length, 1, "开关发送一次 POST");
+  assert.equal(JSON.parse(posts[0].opts.body).enabled, false);
+  assert.equal(getState().team.enabled, false);
+  assert.equal(document.querySelector("#team-toggle").textContent, "已关闭");
+  assert.ok(document.querySelector("#team-disabled-hint"), "关闭后显示提示");
+  assert.equal(document.querySelectorAll("#team-panel .team-task").length, 3, "关闭后仍展示任务");
+});
+
+test("team: 切换失败时保留状态并弹出错误提示", async () => {
+  const fetchMock = makeFetch([
+    [/^\/api\/sessions\/s1\/team$/, (url, opts) => {
+      if (opts && opts.method === "POST") return jsonResponse({ error: "change Team mode from the root Session" }, 400, "Bad Request");
+      return jsonResponse(TEAM_VIEW);
+    }],
+  ]);
+  globalThis.fetch = fetchMock;
+  setState(baseState({ current: "s1", team: TEAM_VIEW }));
+  const got = await setTeamEnabled(false);
+  assert.equal(got, null);
+  assert.equal(getState().team.enabled, true, "失败时保持原状态");
+  assert.ok(getState().toast);
+  assert.match(getState().toast.msg, /切换团队模式失败/);
+  assert.match(getState().toast.msg, /change Team mode from the root Session/);
+});
+
+test("team: 子会话与 super 会话不显示团队入口", async () => {
+  document.body.innerHTML = "";
+  setState(baseState({
+    sessions: [ROOT_SESSION, CHILD_SESSION], current: "s2", currentRole: "work",
+    parentId: "s1", team: TEAM_VIEW,
+  }));
+  mount(ChatHead);
+  await settle();
+  assert.equal(document.querySelector("#btn-team"), null, "子会话隐藏入口");
+  assert.ok(document.querySelector("#btn-back-parent.show"), "子会话显示返回父会话");
+
+  document.body.innerHTML = "";
+  setState(baseState({
+    sessions: [ROOT_SESSION], current: "s1", currentRole: "super",
+    parentId: "", team: TEAM_VIEW,
+  }));
+  mount(ChatHead);
+  await settle();
+  assert.equal(document.querySelector("#btn-team"), null, "super 会话隐藏入口");
+});
+
+test("team: team_task_* 工具结束后刷新任务板，其它工具不刷新", async () => {
+  const fetchMock = makeFetch([
+    [/^\/api\/sessions\/s1\/team$/, () => jsonResponse(TEAM_VIEW)],
+  ]);
+  globalThis.fetch = fetchMock;
+  setState(baseState({
+    current: "s1", team: { enabled: false, tasks: [] },
+  }));
+
+  onEvent({ kind: "tool_end", session_id: "s1", tool_name: "read", tool_result: "ok" });
+  await settle();
+  assert.equal(fetchMock.callsTo("/team").length, 0, "普通工具结束不刷新");
+
+  onEvent({ kind: "tool_end", session_id: "s1", tool_name: "team_task_update", tool_result: "{}" });
+  await settle();
+  assert.equal(fetchMock.callsTo("/team").length, 1, "team 工具结束刷新一次");
+  assert.equal(getState().team.enabled, true);
+  assert.equal(getState().team.tasks.length, 3);
+
+  // 子代理(非当前会话)修改任务板同样刷新根面板。
+  onEvent({ kind: "tool_end", session_id: "s2", tool_name: "team_task_create", tool_result: "{}" });
+  await settle();
+  assert.equal(fetchMock.callsTo("/team").length, 2);
+});
+
+test("team: loadTeam 容忍空响应与失败响应", async () => {
+  globalThis.fetch = async () => jsonResponse({});
+  setState(baseState({ current: "s1", team: { enabled: true, tasks: [{ id: "task-1" }] } }));
+  const team = await loadTeam();
+  assert.deepEqual(team, { enabled: false, tasks: [], failure: "" });
+  assert.deepEqual(getState().team, { enabled: false, tasks: [], failure: "" });
+
+  globalThis.fetch = async () => jsonResponse({ error: "boom" }, 500, "Internal Server Error");
+  const failed = await loadTeam();
+  assert.equal(failed, null);
+  assert.equal(getState().team.enabled, false);
+  assert.deepEqual(getState().team.tasks, []);
+  assert.match(getState().team.failure, /任务板加载失败/);
+
+  setState(baseState({ current: null }));
+  assert.equal(await loadTeam(), null);
+  assert.equal(getState().team.enabled, false);
+});

@@ -2,10 +2,11 @@ import { h } from "preact";
 import htm from "htm";
 
 import { useStore, setState, getState, toggleCtxPanel, toggleTrajPanel, toggleSummaryPanel } from "../lib/store.js";
-import { selectSession, renameSession, loadChildren, loadJobs } from "../lib/actions.js";
+import { selectSession, renameSession, loadChildren, loadJobs, loadTeam } from "../lib/actions.js";
 import { fmtK } from "../lib/format.js";
 import { TasksPanel } from "./panels/TasksPanel.js";
 import { JobsPanel } from "./panels/JobsPanel.js";
+import { TeamPanel } from "./panels/TeamPanel.js";
 
 const html = htm.bind(h);
 
@@ -68,9 +69,16 @@ export function ChatHead() {
   const jobsOpen = useStore((s) => s.jobsOpen);
   const ctxOpen = useStore((s) => s.ctxOpen);
   const summaryOpen = useStore((s) => s.summaryOpen);
+  const storedParentId = useStore((s) => s.parentId);
+  const currentRole = useStore((s) => s.currentRole);
+  const team = useStore((s) => s.team) || { enabled: false, tasks: [] };
+  const teamOpen = useStore((s) => s.teamOpen);
 
   const cur = (sessions || []).find((s) => s.session_id === current);
-  const parentId = cur && cur.parent_id;
+  const parentId = (cur && cur.parent_id) || storedParentId || "";
+  const isChild = !!parentId;
+  const showTeam = !!current && !isChild && currentRole !== "super";
+  const teamTasks = Array.isArray(team.tasks) ? team.tasks : [];
   const title = current ? (cur ? (cur.title || "会话 " + current.slice(0, 8)) : "会话 " + current.slice(0, 8)) : "新会话";
 
   const runningKids = (children || []).filter((c) => c.active).length;
@@ -105,6 +113,15 @@ export function ChatHead() {
       </svg>
       <span class=${"tb-n" + (jobsRunning ? " hot" : "")} id="jobs-count">${jobsRunning > 0 ? jobsRunning : jobsTotal}</span> 后台
     </button>
+    ${showTeam ? html`<button class=${"tasks-btn show" + (teamOpen ? " on" : "")} id="btn-team"
+      title="团队任务板:Lead 与子代理共享的任务 / 状态 / 依赖 / 写入域"
+      onClick=${() => { const open = !getState().teamOpen; setState({ teamOpen: open }); if (open) loadTeam(); }}>
+      <svg class="tb-ico" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+        <path d="M8 9.5h8" /><path d="M8 13h5" /><path d="M8 16.5h3" />
+      </svg>
+      <span class=${"tb-n" + (team.enabled ? " hot" : "")} id="team-count">${teamTasks.length}</span> 团队
+    </button>` : null}
     <button class=${"tasks-btn show" + (summaryOpen ? " on" : "")} id="btn-summary"
       title="摘要:本会话执行结果 / 相关文件 / 性能指标" onClick=${() => toggleSummaryPanel()}>
       <svg class="tb-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -126,6 +143,9 @@ export function ChatHead() {
     </div>
     <div class=${"tasks-panel" + (jobsOpen ? " open" : "")} id="jobs-panel">
       ${jobsOpen ? html`<${JobsPanel} />` : null}
+    </div>
+    <div class=${"tasks-panel team-panel" + (teamOpen ? " open" : "")} id="team-panel">
+      ${teamOpen ? html`<${TeamPanel} />` : null}
     </div>
   </div>`;
 }

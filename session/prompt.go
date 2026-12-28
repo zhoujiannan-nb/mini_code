@@ -22,12 +22,23 @@ func workingDirectorySection(workDir string) string {
 		"\nRelative paths resolve against it and shell commands start there. Keep temporary scripts and intermediate artifacts here (in a '_work_{timestamp}_{theme}' subdirectory) instead of polluting the project. Access is not restricted to this directory: use absolute paths to read, write, or run commands anywhere the task requires; no approval is needed to go outside it.\n"
 }
 
+// teamPolicy is the model-facing collaboration guidance shared by the Team
+// Lead and every teammate. It is reused verbatim from deepseek-harness.
+const teamPolicy = `Agent Teams is available in this session.
+
+The Team Lead and all teammates share the same working directory and filesystem. Edits are immediately visible to every member. Split write work into disjoint scopes, record expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write-scope overlap is advisory, not a lock.
+
+Use the names returned by subagent, subagent_fork, or list_agents as owner when assigning or filtering shared tasks. The root can reassign tasks to itself or any continuable descendant; other agents claim ready tasks themselves. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. The root agent must wait for required teammates before giving the final answer.
+
+Task changes do not end wait_agent calls, add inbox messages, or start idle agents. Use send_message when another agent needs to act on a task.`
+
 type PromptBuilder struct {
 	agentConfig *agent.AgentConfig
 	Tools       *tools.ToolRegistry
 	workDir     string
 	goalStore   *tools.GoalStore
 	modelName   string
+	teamPolicy  bool
 }
 
 func (pb *PromptBuilder) SetModelName(name string) { pb.modelName = name }
@@ -126,6 +137,9 @@ func (pb *PromptBuilder) BuildSystemPromptParts(workDir, extraContext string) []
 		add("插件清单", true, ps)
 	}
 	add("环境信息", true, "\n"+environmentSection()+"\n")
+	if pb.teamPolicy {
+		add("团队协作", true, "\n"+teamPolicy+"\n")
+	}
 	if extraContext != "" {
 		add("附加上下文", true, "\n# Additional Context\n\n"+extraContext+"\n")
 	}
@@ -166,6 +180,24 @@ func (pb *PromptBuilder) EnableAgentTools(mgr *SessionManager, sessionID string)
 func (pb *PromptBuilder) EnableContextTools(state *tools.ContextState) {
 	pb.Tools.Register(tools.NewContextUsageTool(state))
 	pb.Tools.Register(tools.NewCompactContextTool(state))
+}
+
+// EnableTeamTools registers the shared Team task-board tools and injects the
+// Team collaboration policy into the system prompt.
+func (pb *PromptBuilder) EnableTeamTools(mgr *SessionManager, sessionID string) {
+	if mgr == nil {
+		return
+	}
+	board := mgr.Teams()
+	if board == nil {
+		return
+	}
+	pb.Tools.Register(tools.NewTeamTaskCreateTool(sessionID, board))
+	pb.Tools.Register(tools.NewTeamTaskListTool(sessionID, board))
+	pb.Tools.Register(tools.NewTeamTaskGetTool(sessionID, board))
+	pb.Tools.Register(tools.NewTeamTaskUpdateTool(sessionID, board))
+	pb.teamPolicy = true
+	slog.Debug("team tools enabled", "session", sessionID)
 }
 
 func (pb *PromptBuilder) GetFilteredDefinitions(cfg *agent.AgentConfig) []provider.ToolSchema {

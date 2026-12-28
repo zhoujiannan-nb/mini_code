@@ -409,6 +409,9 @@ func (s *Session) preparePromptTools() (*agent.AgentConfig, *PromptBuilder, *too
 		pb.EnableAgentTools(s.manager, s.ID())
 	}
 	if s.manager != nil {
+		if s.record.AgentRole != "super" && s.manager.Teams().TeamEnabled(s.ID()) {
+			pb.EnableTeamTools(s.manager, s.ID())
+		}
 		pb.EnableJobTools(s.manager, s.ID())
 	}
 	ctxState := tools.NewContextState()
@@ -605,6 +608,9 @@ type SessionManager struct {
 
 	subagentsMu sync.RWMutex
 	subagents   *SubagentService
+
+	teamsMu sync.Mutex
+	teams   *TeamService
 
 	workersMu sync.RWMutex
 	workers   *WorkerService
@@ -819,6 +825,16 @@ func (m *SessionManager) Subagents() *SubagentService {
 	m.subagentsMu.RLock()
 	defer m.subagentsMu.RUnlock()
 	return m.subagents
+}
+
+// Teams returns the shared Team task-board service for this manager.
+func (m *SessionManager) Teams() *TeamService {
+	m.teamsMu.Lock()
+	defer m.teamsMu.Unlock()
+	if m.teams == nil {
+		m.teams = NewTeamService(m)
+	}
+	return m.teams
 }
 
 func (m *SessionManager) SetWorkers(w *WorkerService) {

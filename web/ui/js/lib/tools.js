@@ -24,6 +24,10 @@ export const TOOL_ARG_KEY = {
   job_kill: ["job_id", "reason"],
   wait_agent: "",                 
   list_agents: "",
+  team_task_create: ["subject", "description"],
+  team_task_list: ["status", "owner"],
+  team_task_get: "task_id",
+  team_task_update: ["task_id", "action"],
 
   exec: ["command", "cmd"], bash: "command", shell: "command", run: "command",
   read_file: "path", write_file: "path", edit_file: "path", list_dir: "path",

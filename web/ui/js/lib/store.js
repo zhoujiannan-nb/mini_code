@@ -46,6 +46,9 @@ export const initialState = {
   speedAccurate: false,
   children: [],
   tasksOpen: false,
+  parentId: "",
+  team: { enabled: false, tasks: [] },
+  teamOpen: false,
   jobs: [],
   jobsOpen: false,
   approvals: {},
@@ -226,6 +229,9 @@ export function reduce(st, action) {
         superTab: "sources",
         superDrawer: null,
         tasksOpen: false,
+        parentId: "",
+        team: { enabled: false, tasks: [] },
+        teamOpen: false,
       });
     }
     case "foldHeld": {

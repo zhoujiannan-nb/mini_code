@@ -73,6 +73,9 @@ export function App() {
       if (st.jobsOpen && !t.closest("#jobs-panel") && !t.closest("#btn-jobs")) {
         setState({ jobsOpen: false });
       }
+      if (st.teamOpen && !t.closest("#team-panel") && !t.closest("#btn-team")) {
+        setState({ teamOpen: false });
+      }
       if (t.closest && t.closest("[data-uav]")) {
         setState({ avatarOpen: true });
       }

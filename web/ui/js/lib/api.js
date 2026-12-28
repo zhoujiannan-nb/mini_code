@@ -53,6 +53,7 @@ export const ROUTES = Object.freeze({
   archive: (id) => "/api/sessions/" + encodeURIComponent(id) + "/archive",
   sessionsBulk: "/api/sessions/bulk",
   mode: (id) => "/api/sessions/" + encodeURIComponent(id) + "/mode",
+  team: (id) => "/api/sessions/" + encodeURIComponent(id) + "/team",
   model: (id) => "/api/sessions/" + encodeURIComponent(id) + "/model",
   reasoning: (id) => "/api/sessions/" + encodeURIComponent(id) + "/reasoning",
   context: (id) => "/api/sessions/" + encodeURIComponent(id) + "/context",

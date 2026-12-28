@@ -59,6 +59,10 @@ var basePermissions = map[string]interface{}{
 	"omni_look":         "allow",
 	"omni_act":          "allow",
 	"omni_stop":         "allow",
+	"team_task_create":  "allow",
+	"team_task_list":    "allow",
+	"team_task_get":     "allow",
+	"team_task_update":  "allow",
 }
 
 func mergePermissions(overrides ...map[string]interface{}) PermissionConfig {
@@ -142,6 +146,10 @@ func SuperAgentConfig() *AgentConfig {
 			"omni_look":         "deny",
 			"omni_act":          "deny",
 			"omni_stop":         "deny",
+			"team_task_create":  "deny",
+			"team_task_list":    "deny",
+			"team_task_get":     "deny",
+			"team_task_update":  "deny",
 		}),
 	}
 }

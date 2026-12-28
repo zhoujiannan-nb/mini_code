@@ -97,6 +97,8 @@ func NewServer(be Backend) http.Handler {
 	mux.HandleFunc("GET /api/sessions/{id}/context/detail", s.handleSessionContextDetail)
 	mux.HandleFunc("GET /api/sessions/{id}/trajectory", s.handleSessionTrajectory)
 	mux.HandleFunc("POST /api/sessions/{id}/mode", s.handleSetMode)
+	mux.HandleFunc("GET /api/sessions/{id}/team", s.handleGetTeam)
+	mux.HandleFunc("POST /api/sessions/{id}/team", s.handleSetTeam)
 	mux.HandleFunc("POST /api/sessions/{id}/model", s.handleSetModel)
 	mux.HandleFunc("POST /api/sessions/{id}/reasoning", s.handleSetReasoning)
 	mux.HandleFunc("GET /api/sessions/{id}/jobs", s.handleListJobs)
