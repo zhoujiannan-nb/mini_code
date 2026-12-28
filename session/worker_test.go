@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -160,15 +159,6 @@ func TestLegacyWorkerNoticeStripped(t *testing.T) {
 	if strings.Contains(p, "worker_notice") || strings.Contains(p, "<convention>") || strings.Contains(p, "公约") {
 		t.Fatal("the system prompt still carries worker note content")
 	}
-	info := svc.ToolAPIFor(s.ID()).WorkerInfo()
-	if strings.Contains(info, "公约") || strings.Contains(info, "note_read") {
-		t.Fatalf("worker info still mentions notes: %q", info)
-	}
-	for _, out := range []string{svc.ToolAPIFor(s.ID()).Join(w.WorkerID), svc.ToolAPIFor(s.ID()).Create("other", "", "")} {
-		if strings.Contains(out, "公约") || strings.Contains(out, "<convention>") {
-			t.Fatalf("tool output still carries worker notes: %q", out)
-		}
-	}
 }
 
 func TestLegacyWorkerNoticeNeverReachesModel(t *testing.T) {
@@ -268,39 +258,27 @@ func TestWorkerNoteToolingRemoved(t *testing.T) {
 	if _, err := svc.Join(s.ID(), w.WorkerID); err != nil {
 		t.Fatalf("Join: %v", err)
 	}
-	typ := reflect.TypeOf(svc.ToolAPIFor(s.ID()))
-	for _, method := range []string{"NoteRead", "NoteWrite"} {
-		if _, ok := typ.MethodByName(method); ok {
-			t.Fatalf("WorkerToolAPI still exposes a %s method", method)
+	defs := toolJSON(t, s)
+	for _, banned := range []string{"workers", "note_read", "note_write"} {
+		if strings.Contains(defs, `"`+banned+`"`) {
+			t.Fatalf("a tool schema still advertises %s:\n%s", banned, defs)
 		}
-	}
-	if defs := toolJSON(t, s); strings.Contains(defs, "note_read") || strings.Contains(defs, "note_write") {
-		t.Fatalf("a tool schema still advertises note actions:\n%s", defs)
 	}
 	if p := buildPrompt(t, s); strings.Contains(p, "note_read") || strings.Contains(p, "note_write") || strings.Contains(p, "公约") {
 		t.Fatalf("the system prompt still mentions worker notes:\n%s", p)
 	}
-	cfg, _, _, err := s.preparePromptTools()
-	if err != nil {
-		t.Fatalf("preparePromptTools: %v", err)
+	recs, err := svc.List()
+	if err != nil || len(recs) == 0 {
+		t.Fatalf("List workers: %+v %v", recs, err)
 	}
-	ap := &recordingApprover{reason: "user denied"}
-	mgr.SetApprover(ap)
-	gate := s.gateFor(cfg)
-	for _, action := range []string{"list", "history", "messages"} {
-		if allow, msg := gate(context.Background(), "workers", map[string]interface{}{"action": action}); !allow {
-			t.Fatalf("workers(%s) was denied: %q", action, msg)
+	found := false
+	for _, rec := range recs {
+		if rec.WorkerID == w.WorkerID && rec.Name == "api" {
+			found = true
 		}
 	}
-	if ap.called != 0 {
-		t.Fatalf("workers tool triggered %d approvals, want 0", ap.called)
-	}
-	api := svc.ToolAPIFor(s.ID())
-	if !strings.Contains(api.List(), w.WorkerID) {
-		t.Fatalf("list should include the worker: %q", api.List())
-	}
-	if rec, _ := svc.Get(w.WorkerID); rec == nil || rec.Name != "api" {
-		t.Fatalf("the worker row is wrong: %+v", rec)
+	if !found {
+		t.Fatalf("the worker row is missing from List: %+v", recs)
 	}
 }
 
@@ -587,12 +565,6 @@ func TestWorkerOtherIsFixed(t *testing.T) {
 	if s.WorkDir() != own {
 		t.Fatalf("a session in 其他 keeps its own dir, got %q want %q", s.WorkDir(), own)
 	}
-	if out := svc.ToolAPIFor(s.ID()).Join(WorkerOtherID); !strings.Contains(out, "不设共享目录") {
-		t.Fatalf("join(其他) result: %q", out)
-	}
-	if out := svc.ToolAPIFor(s.ID()).WorkerInfo(); !strings.Contains(out, own) || strings.Contains(out, "工作目录:\n") {
-		t.Fatalf("info(其他) result: %q", out)
-	}
 	if _, err := svc.Delete(WorkerOtherID); err == nil {
 		t.Fatal("the fixed 其他 worker was deletable")
 	}
@@ -600,9 +572,6 @@ func TestWorkerOtherIsFixed(t *testing.T) {
 		t.Fatal("a second worker named 其他 was created")
 	}
 	base := mustSession(t, mgr, "base")
-	if out := svc.ToolAPIFor(base.ID()).List(); !strings.Contains(out, fmt.Sprintf("worker 名额 1/%d", MaxWorkers)) {
-		t.Fatalf("list with room left: %q", out)
-	}
 	for i := 1; i < MaxWorkers; i++ {
 		if _, err := svc.Create(fmt.Sprintf("line-%d", i), "", base.WorkDir(), ""); err != nil {
 			t.Fatalf("create #%d: %v", i, err)
@@ -610,16 +579,6 @@ func TestWorkerOtherIsFixed(t *testing.T) {
 	}
 	if _, err := svc.Create("one-too-many", "", base.WorkDir(), ""); err == nil {
 		t.Fatalf("worker #%d should have been refused", MaxWorkers+1)
-	}
-	if out := svc.ToolAPIFor(base.ID()).List(); !strings.Contains(out, "名额已满") ||
-		!strings.Contains(out, fmt.Sprintf("worker 名额 %d/%d", MaxWorkers, MaxWorkers)) {
-		t.Fatalf("list at the cap: %q", out)
-	}
-	if q := quotaLine(MaxWorkers, MaxWorkers); !strings.Contains(q, "已满") {
-		t.Fatalf("quota line when full: %q", q)
-	}
-	if q := quotaLine(2, MaxWorkers); !strings.Contains(q, fmt.Sprintf("还剩 %d/%d", MaxWorkers-2, MaxWorkers)) {
-		t.Fatalf("quota line with room: %q", q)
 	}
 }
 
@@ -634,10 +593,6 @@ func TestWorkerMaxWorkersConfigurable(t *testing.T) {
 	}
 	if _, err := svc.Create("cfg-overflow", "", base.WorkDir(), ""); err == nil {
 		t.Fatal("worker beyond configured cap should be refused")
-	}
-	out := svc.ToolAPIFor(base.ID()).List()
-	if !strings.Contains(out, "worker 名额 3/3") {
-		t.Fatalf("list with configured cap: %q", out)
 	}
 	svc.SetMaxWorkers(8)
 	if _, err := svc.Create("cfg-extra", "", base.WorkDir(), ""); err != nil {
@@ -671,10 +626,6 @@ func TestWorkerRename(t *testing.T) {
 	}
 	if _, name, dir := a.WorkerSnapshot(); name != "显卡推理基准" || dir != w.WorkDir {
 		t.Fatalf("the session label was not relabeled: name=%q dir=%q", name, dir)
-	}
-	info := svc.ToolAPIFor(a.ID()).WorkerInfo()
-	if !strings.Contains(info, "本会话属于 worker「显卡推理基准」") {
-		t.Fatalf("the session still reports the old label: %q", info)
 	}
 	other, err := mgr.CreateSessionRecord("会话B", "build", a.WorkDir(), nil)
 	if err != nil {

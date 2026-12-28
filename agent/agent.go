@@ -55,7 +55,6 @@ var basePermissions = map[string]interface{}{
 	"cancel_agent":      "allow",
 	"context_usage":     "allow",
 	"compact_context":   "allow",
-	"workers":           "allow",
 	"omni_windows":      "allow",
 	"omni_look":         "allow",
 	"omni_act":          "allow",

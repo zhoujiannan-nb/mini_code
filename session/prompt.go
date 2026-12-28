@@ -168,14 +168,6 @@ func (pb *PromptBuilder) EnableContextTools(state *tools.ContextState) {
 	pb.Tools.Register(tools.NewCompactContextTool(state))
 }
 
-func (pb *PromptBuilder) EnableWorkerTools(sessionID string, api tools.WorkerDispatcher) {
-	if api == nil {
-		return
-	}
-	pb.Tools.Register(tools.NewWorkersTool(api))
-	slog.Debug("WorkersTool enabled", "session", sessionID)
-}
-
 func (pb *PromptBuilder) GetFilteredDefinitions(cfg *agent.AgentConfig) []provider.ToolSchema {
 	defs := pb.Tools.GetDefinitions(false)
 	defs = dropDisabledTools(defs)

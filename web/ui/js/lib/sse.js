@@ -1,7 +1,7 @@
 import { ROUTES } from "./api.js";
 import { dispatch, getState, setState, toast, update } from "./store.js";
 import {
-  resyncRunning, resyncSessionWorker, loadSessions,
+  resyncRunning, loadSessions,
   scheduleListRefresh, updateTokenUsage, rememberCacheHit, loadContext,
 } from "./actions.js";
 
@@ -106,9 +106,6 @@ export function onEvent(m) {
       return;
     case "content_delta":
       if (mine) speedDelta(m.content); 
-      return;
-    case "tool_end":
-      if (mine && m.tool_name === "workers") resyncSessionWorker(state.current);
       return;
     case "context_usage":
       if (mine && getState().compacting) updateTokenUsage();

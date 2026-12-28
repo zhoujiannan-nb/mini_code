@@ -268,16 +268,6 @@ export async function followSessionWorker(workerID) {
   return !same;
 }
 
-export async function resyncSessionWorker(sid) {
-  if (!sid) return;
-  const state = getState();
-  try {
-    const data = await api(ROUTES.session(sid));
-    if (state.current !== sid) return;
-    await followSessionWorker((data && data.session && data.session.worker_id) || "");
-  } catch (e) {  }
-}
-
 export function setWorkerGroupOpen(workerID, open) {
   setState((st) => {
     const expandedWorkers = Object.assign({}, st.expandedWorkers || {}, { [workerID]: !!open });
