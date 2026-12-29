@@ -166,7 +166,7 @@ func NewServer(be Backend) http.Handler {
 
 	s.registerSuperRoutes(mux)
 
-	return mux
+	return localCORS(mux)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
