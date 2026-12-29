@@ -154,6 +154,13 @@ func (s *SubagentService) releaseName(parentID, name string) {
 	delete(s.reserved[parentID], name)
 }
 
+// canDelegate reports whether the session at this depth may start another
+// sub-agent under the configured recursion cap.
+func (s *SubagentService) canDelegate(sessionID string) bool {
+	maxDepth := subagentMaxDepth()
+	return maxDepth < 0 || s.agentDepth(sessionID)+1 <= maxDepth
+}
+
 func (s *SubagentService) Dispatch(ctx context.Context, parentID string, spec tools.AgentSpec) (tools.AgentRun, error) {
 	depth := s.agentDepth(parentID) + 1
 	if maxDepth := subagentMaxDepth(); maxDepth >= 0 && depth > maxDepth {

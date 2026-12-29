@@ -232,12 +232,21 @@ func (pb *PromptBuilder) BuildSystemPrompt(workDir, extraContext string) string 
 	return strings.Join(texts, "\n")
 }
 
-func (pb *PromptBuilder) EnableAgentTools(mgr *SessionManager, sessionID string) {
+// EnableDelegationTools registers the tools that create sub-agents
+// (subagent, subagent_fork) for callers allowed to delegate.
+func (pb *PromptBuilder) EnableDelegationTools(mgr *SessionManager, sessionID string) {
 	dispatcher := mgr.Subagents()
 	agentTool := tools.NewAgentTool()
 	agentTool.SetSessionContext(sessionID, dispatcher)
 	pb.Tools.Register(agentTool)
 	pb.Tools.Register(tools.NewSubagentForkTool(sessionID, dispatcher))
+}
+
+// EnableAgentControlTools registers the shared multi-agent control tools
+// (messaging, discovery, waiting, interruption) for any agent in the tree,
+// including sub-agents, so siblings and descendants can collaborate.
+func (pb *PromptBuilder) EnableAgentControlTools(mgr *SessionManager, sessionID string) {
+	dispatcher := mgr.Subagents()
 	pb.Tools.Register(tools.NewSendMessageTool(sessionID, dispatcher))
 	pb.Tools.Register(tools.NewListAgentsTool(sessionID, dispatcher))
 	pb.Tools.Register(tools.NewInterruptAgentTool(sessionID, dispatcher))
@@ -246,6 +255,11 @@ func (pb *PromptBuilder) EnableAgentTools(mgr *SessionManager, sessionID string)
 		waitTool.SetInputWaiter(s)
 	}
 	pb.Tools.Register(waitTool)
+}
+
+func (pb *PromptBuilder) EnableAgentTools(mgr *SessionManager, sessionID string) {
+	pb.EnableDelegationTools(mgr, sessionID)
+	pb.EnableAgentControlTools(mgr, sessionID)
 	if pb.goalStore == nil {
 		pb.goalStore = tools.NewGoalStore()
 	}

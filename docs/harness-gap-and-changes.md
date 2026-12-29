@@ -20,6 +20,9 @@
   `list_agents` 返回整树与 capacity，`send_message` 可跨分支/向上发消息，
   新增 `interrupt_agent`（仅祖先可中断后代，前台/后台子代理都支持取消），
   新增默认 `maxDepth=1`（可用 `MINICODE_SUBAGENT_MAX_DEPTH` 调整或 `unlimited`）。
+  子代理与 root 共享协作控制工具（`send_message` / `list_agents` / `wait_agent` /
+  `interrupt_agent`），委派工具（`subagent` / `subagent_fork`）仅在深度上限允许时暴露；
+  已通过 4 条真实 `Session.Prompt → AgentLoop → 工具 → 子 Session` 端到端测试验证触发链路。
 - **Computer Use**：新增 Windows UI Automation 无障碍树文本路径——
   `omni_tree`（不超过 max_depth / max_elements 的紧凑文本树 + `tree_id`）与
   `omni_element`（按 UIA pattern 执行 `invoke` / `set_value`），不返回图片、不消耗
@@ -51,7 +54,7 @@
 | 跨分支 / 向上通信 | `send_message` 支持跨树；`wait_agent` | 目标解析只在局部/父链，不能跨分支，不能给 lead 发 | `Send` 支持跨分支与向 root（lead）投递；禁止给自己发；`relayText` 的 sender 使用 path（root 显示 `lead`）；resume/wake 用局部 name + Path |
 | 中断 | `interrupt_agent` 仅祖先可中断后代；不阻塞等待 | 无 | 新增 `InterruptAgentTool`（`interrupt_agent`），`SubagentService.Interrupt` 校验 Resolve → 禁止自中断 → 校验 ancestor → Cancel 并返回 path；前台子代理改为可取消 ctx；`settleJob`/前台返回把 canceled 标成 `canceled`；非运行态返回 `agent %q is not running`；未知 agent 提示用 path |
 | 深度上限 | `maxDepth` 默认 1，超限 `DEPTH_EXCEEDED` | 无 | `defaultMaxSubagentDepth=1`；`Dispatch` 入口计算 `agentDepth(parent)+1` 超限报 `subagent depth %d exceeds maxDepth %d; this agent cannot delegate further`；`MINICODE_SUBAGENT_MAX_DEPTH` 支持 0..N（0 禁止委派）、`unlimited`（-1），非法值回退 1 |
-| 权限与工具注册 | subagent 控制工具受权限控制 | 无 `interrupt_agent` | `EnableAgentTools` 注册 `interrupt_agent`；`agent/agent.go` basePermissions `allow`，`SuperAgentConfig` `deny` |
+| 权限与工具注册 | subagent 控制工具受权限控制，子代理同样可发现/联系协作者 | 无 `interrupt_agent`；agent 工具只注册给 root primary 会话，子代理拿不到任何协作工具 | `EnableAgentTools` 注册 `interrupt_agent`；新增 `EnableAgentControlTools`（4 个协作控制工具）与 `EnableDelegationTools`（2 个委派工具）；`preparePromptTools` 对非 super 子代理注册控制工具，并用 `SubagentService.canDelegate` 按深度上限决定是否注册委派工具；`agent/agent.go` basePermissions `allow`，`SuperAgentConfig` `deny`；`agent/prompts/worker.txt` 同步说明子代理可用的协作/委派能力 |
 
 ### 2.3 Computer Use
 
@@ -74,10 +77,13 @@
 - 多智能体协作
   - `session/subagent.go`：Path/深度上限、整树 List、Resolve 全树寻址与歧义提示、Send 跨分支/lead、Interrupt、Capacity、canceled 结算。
   - `tools/agents.go`：`JobInfo.Path`、`AgentInterruptor`/`AgentCapacityReporter` 可选接口、`list_agents` 输出 path/capacity、`interrupt_agent` 工具。
-  - `session/prompt.go`：注册 `interrupt_agent`。
-  - `agent/agent.go`：`interrupt_agent`、`omni_tree`、`omni_element` 权限（base allow / super deny）。
+  - `session/prompt.go`：注册 `interrupt_agent`；拆分 `EnableDelegationTools` / `EnableAgentControlTools`，`EnableAgentTools` 组合两者 + goal 工具。
+  - `session/session.go`：`preparePromptTools` 为非 super 子代理启用协作控制工具，深度允许时启用委派工具。
+  - `session/subagent.go`：新增 `canDelegate`（基于 `agentDepth` 与 `maxDepth`）。
+  - `agent/agent.go`：`interrupt_agent`、`omni_tree`、`omni_element` 权限（base allow / super deny）；`agent/prompts/worker.txt` 更新为与协作/委派工具一致的说明。
   - `tools/agents_test.go`：新增 path/capacity 渲染、interrupt 校验/成功/不支持 dispatcher 测试。
   - `session/subagent_tree_test.go`（新）：树 path/lead 前缀/局部名消歧/跨分支与向上发消息、重名拒绝、深度上限、祖先中断（含 sibling 拒绝、嵌套 path、前台取消、重复中断）、capacity。
+  - `session/subagent_e2e_test.go`（新）：4 条真实模型循环端到端触发测试（fake OpenAI-compatible SSE 服务驱动父/子 Session 真实 `AgentLoop` 与工具执行）。
 - Computer Use
   - `examples/plugins/computer-use/ax_tree.py`（新）：UIA 树抓取、文本渲染、路径/runtime id 校验、invoke/set_value 模式回退、`capture_tree`/`perform_action` 每请求独立 UIA 线程上下文。
   - `examples/plugins/computer-use/session_live.py`：`_ax_snapshot` 生命周期；`tree`/`element` 服务方法；act/stop/切换窗口/侧边动作失效；`state.ax_tree`。
@@ -109,6 +115,17 @@
    - `perform_action(..., "set_value", "hello UIA")` 命中 Edit：`WM_GETTEXT` 与 `ValuePattern.Value` 都读到 `hello UIA`；
    - 关闭窗口后用旧条目再动作：返回 `error_code=WINDOW_GONE`，不会误操作/抛裸 COM 异常。
 5. `TestOmniTreeAndElementForwarding` / `TestOmniTreeAndElementValidationAndErrors`：验证文本-only（无 image part）、参数转发、空字符串 `set_value`、错误码与提示、超限提示。
+6. 多智能体协作真实触发端到端（`session/subagent_e2e_test.go`，`go test -mod=vendor -count=1 ./session -run 'TestSubagent.*EndToEnd' -v`）
+   - `TestSubagentCollaborationEndToEnd`：真实 fake SSE 模型驱动 root `subagent` → 子 Session 独立 `AgentLoop` 运行并完成 → `wait_agent` 收到 settlement 注入（含子结果）→ `list_agents` 看到 `reviewer` → `send_message` 唤醒空闲子代理产生第二轮模型请求 → 父收到 follow-up settlement。
+   - `TestSubagentNestedDelegationToolsEndToEnd`（`MINICODE_SUBAGENT_MAX_DEPTH=4`）：reviewer 子代理拿到 `subagent`/`subagent_fork`/`send_message`/`list_agents`/`wait_agent`/`interrupt_agent`，实际委派 `reviewer/checker`，`list_agents` 输出 `reviewer/checker` 整树 path，checker 结算注入 reviewer。
+   - `TestSubagentCrossBranchAndLeadMessagingEndToEnd`（默认 `maxDepth=1`）：depth-1 子代理拿不到委派工具、但拿到 4 个协作控制工具；reviewer 用 `send_message` 跨分支发给正在运行的 fixer（steer + 下一轮注入），并向 `lead` 上报，root 收齐两名子代理 settlement 后完成。
+   - `TestSubagentInterruptToolEndToEnd`：子代理模型请求进行中时 root 调 `interrupt_agent`，子请求 context 被取消、子代理结算为 `canceled`、settlement 注入 root。
+   - 4 条测试全部 `PASS`（单次约 0.3–0.5 s/条）。
+7. 前缀缓存稳定性（`session/subagent_prefix_test.go`，`TestSubagentToolsDoNotBreakPromptPrefixCache`）
+   - root 的 system prompt 与有序 tool schema 多次渲染逐字节一致；root 派生子代理并结算后前缀不变；
+   - depth-1 子代理跨回合 system prompt + tool schema 逐字节一致（含 4 个协作控制工具、无委派工具）；
+   - `MINICODE_SUBAGENT_MAX_DEPTH=4` 时 depth-1 子代理含委派工具且跨回合稳定，再派生孙代理后自身前缀不变；
+   - worker system prompt 为静态文本。子代理协作工具均为静态注册，不向 system prompt 注入每轮变化的时间戳/状态，不破坏 prompt prefix cache。
 
 ## 5. 效率不下降分析
 
@@ -140,3 +157,4 @@
 - `python -m unittest discover -s examples/plugins/computer-use/tests -p "test_*.py"`：`Ran 61 tests ... OK`。
 - 真实 Win32 UIA 冒烟：`SMOKE OK`（Button invoke 触发 `WM_COMMAND`；Edit set_value 后 `WM_GETTEXT` 与 `ValuePattern.Value` 均为 `hello UIA`；关闭窗口后 `WINDOW_GONE`）。
 - 临时脚本目录 `_work_*_cu_smoke` 已在结束前删除。
+- 多智能体协作端到端复测：`go test -mod=vendor -count=1 ./session -run 'TestSubagentCollaborationEndToEnd|TestSubagentNestedDelegationToolsEndToEnd|TestSubagentCrossBranchAndLeadMessagingEndToEnd|TestSubagentInterruptToolEndToEnd' -v` → 4/4 PASS；并复跑 `./session/...` 全量（见提交前测试输出），其余受影响包 `./tools/... ./channels/... ./provider/... ./config/... ./plugin/... ./util/...` 全绿。

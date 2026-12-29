@@ -462,12 +462,21 @@ func (s *Session) preparePromptTools() (*agent.AgentConfig, *PromptBuilder, *too
 		cd.SetDir(ex.WorkingDir())
 	}
 	isRootSession := s.record.ParentID == ""
-	if s.record.AgentRole == "super" && s.manager != nil && s.manager.Super() != nil {
+	isSuper := s.record.AgentRole == "super"
+	if isSuper && s.manager != nil && s.manager.Super() != nil {
 		pb.goalStore = s.GoalState()
 		s.manager.Super().RegisterTools(pb.Tools, s.ID())
 	} else if cfg.Mode == "primary" && s.manager != nil && isRootSession {
 		pb.goalStore = s.GoalState()
 		pb.EnableAgentTools(s.manager, s.ID())
+	} else if s.manager != nil && !isSuper && s.manager.Subagents() != nil {
+		// Sub-agents participate in the same collaboration tree: they can list,
+		// message and interrupt peers, and may delegate further only when the
+		// configured depth cap allows it.
+		pb.EnableAgentControlTools(s.manager, s.ID())
+		if s.manager.Subagents().canDelegate(s.ID()) {
+			pb.EnableDelegationTools(s.manager, s.ID())
+		}
 	}
 	if s.manager != nil {
 		if s.record.AgentRole != "super" && s.manager.Teams().TeamEnabled(s.ID()) {
