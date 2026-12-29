@@ -2,8 +2,10 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"strings"
 	"sync"
@@ -64,6 +66,7 @@ type Session struct {
 
 	msgRows     int
 	msgLastJSON string
+	msgSig      uint64
 }
 
 func lastMessageJSON(msgs []provider.Message) string {
@@ -75,6 +78,59 @@ func lastMessageJSON(msgs []provider.Message) string {
 		return ""
 	}
 	return string(b)
+}
+
+// messagesShapeSig fingerprints the structure and sizes of every message
+// without hashing payload bytes. It lets the incremental persistence check
+// notice when an earlier message changed in place (for example an inline image
+// was aged to a smaller preview) even though the last message is unchanged.
+func messagesShapeSig(msgs []provider.Message) uint64 {
+	if len(msgs) == 0 {
+		return 0
+	}
+	h := fnv.New64a()
+	var buf [8]byte
+	put := func(v uint64) {
+		binary.LittleEndian.PutUint64(buf[:], v)
+		_, _ = h.Write(buf[:])
+	}
+	putStr := func(s string) {
+		put(uint64(len(s)))
+		_, _ = h.Write([]byte(s))
+	}
+	put(uint64(len(msgs)))
+	for i := range msgs {
+		m := &msgs[i]
+		putStr(m.Role)
+		putStr(m.Name)
+		putStr(m.ToolCallID)
+		put(uint64(len(m.ReasoningContent)))
+		put(uint64(len(m.ToolCalls)))
+		for j := range m.ToolCalls {
+			tc := &m.ToolCalls[j]
+			putStr(tc.ID)
+			putStr(tc.Function.Name)
+			put(uint64(len(tc.Function.Arguments)))
+		}
+		if len(m.ContentParts) > 0 {
+			put(1)
+			put(uint64(len(m.ContentParts)))
+			for j := range m.ContentParts {
+				p := &m.ContentParts[j]
+				putStr(p.Type)
+				put(uint64(len(p.Text)))
+				if p.ImageURL != nil {
+					put(uint64(len(p.ImageURL.URL)))
+				} else {
+					put(0)
+				}
+			}
+		} else {
+			put(0)
+			put(uint64(len(m.Content)))
+		}
+	}
+	return h.Sum64()
 }
 
 const persistFailureNotice = "__MC_PERSIST_FAILED__ The conversation could not be saved to disk; see the app log for the underlying error. " +
@@ -102,6 +158,7 @@ func (s *Session) persistLocked() bool {
 	s.persistErr = ""
 	s.msgRows = len(s.record.Messages)
 	s.msgLastJSON = lastMessageJSON(s.record.Messages)
+	s.msgSig = messagesShapeSig(s.record.Messages)
 	return true
 }
 
@@ -125,10 +182,13 @@ func (s *Session) notePersistFailure(err error) {
 func (s *Session) persistTurnLocked() {
 	msgs := s.record.Messages
 	n := len(msgs)
-	if n == s.msgRows && lastMessageJSON(msgs) == s.msgLastJSON {
+	sig := messagesShapeSig(msgs)
+	if n == s.msgRows && sig == s.msgSig && lastMessageJSON(msgs) == s.msgLastJSON {
 		return
 	}
-	prefixUnchanged := s.msgRows == 0 || (n > s.msgRows && lastMessageJSON(msgs[:s.msgRows]) == s.msgLastJSON)
+	prefixUnchanged := s.msgRows == 0 || (n > s.msgRows &&
+		messagesShapeSig(msgs[:s.msgRows]) == s.msgSig &&
+		lastMessageJSON(msgs[:s.msgRows]) == s.msgLastJSON)
 	if prefixUnchanged && n > s.msgRows {
 		if err := persistRetry(func() error {
 			return s.store.AppendMessages(s.ID(), msgs[s.msgRows:], n)
@@ -139,6 +199,7 @@ func (s *Session) persistTurnLocked() {
 		s.persistErr = ""
 		s.msgRows = n
 		s.msgLastJSON = lastMessageJSON(msgs)
+		s.msgSig = sig
 		return
 	}
 	s.persistLocked()
@@ -1051,6 +1112,7 @@ func (m *SessionManager) newSession(record *SessionRecord) *Session {
 	}
 	s.msgRows = len(record.Messages)
 	s.msgLastJSON = lastMessageJSON(record.Messages)
+	s.msgSig = messagesShapeSig(record.Messages)
 	if cbs != nil {
 		s.onToolCallStart = cbs.OnToolStart
 		s.onToolCallEnd = cbs.OnToolEnd

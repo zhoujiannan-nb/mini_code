@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -45,9 +46,60 @@ func TestIsTokenErrorClassifies(t *testing.T) {
 	}
 }
 
+func TestIsRequestBodyLimitErrorClassifies(t *testing.T) {
+	bodyErrors := []string{
+		`API error: 400 - {"error":{"message":"Failed to buffer the request body: length limit exceeded","type":"Bad Request","param":null,"code":400}}`,
+		"413 Request Entity Too Large",
+		"API error: 413 - ",
+		"payload exceeds the maximum size of 10MB",
+		"request body too large",
+		"entity too large",
+	}
+	for _, msg := range bodyErrors {
+		if !IsRequestBodyLimitError(msg) {
+			t.Errorf("IsRequestBodyLimitError(%q) = false, want true", msg)
+		}
+	}
+	otherErrors := []string{
+		"This model's maximum context length is 131072 tokens. However, you requested 140000 tokens",
+		"context_length_exceeded",
+		"request header size exceeds limit",
+		"Rate limit exceeded. Please try again later.",
+		"internal server error",
+		"connection refused",
+		"",
+	}
+	for _, msg := range otherErrors {
+		if IsRequestBodyLimitError(msg) {
+			t.Errorf("IsRequestBodyLimitError(%q) = true, want false", msg)
+		}
+	}
+}
+
+func TestChatStreamDoesNotRetryBodyLimitError(t *testing.T) {
+	var calls int
+	srv, mc := newTestStreamServer(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":{"message":"Failed to buffer the request body: length limit exceeded","type":"Bad Request","code":400}}`)
+	})
+	defer srv.Close()
+
+	resp, err := mc.ChatStream(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("ChatStream returned transport error: %v", err)
+	}
+	if resp == nil || !strings.Contains(resp.Error, "length limit exceeded") {
+		t.Fatalf("expected body-limit API error, got %+v", resp)
+	}
+	if calls != 1 {
+		t.Fatalf("body-limit error was retried %d times, want 1 request total", calls)
+	}
+}
+
 func TestNonStreamOmitsStreamOptions(t *testing.T) {
 	var (
-		sawNonStream    bool
+		sawNonStream      bool
 		sawStreamWithOpts bool
 	)
 	srv, mc := newTestStreamServer(func(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +111,7 @@ func TestNonStreamOmitsStreamOptions(t *testing.T) {
 		if !req.Stream {
 			if req.StreamOptions != nil {
 				w.WriteHeader(http.StatusBadRequest)
-				fmt.Fprint(w, `{"error":{"message":"Stream options can only be defined when `+ "`stream=True`"+ `. (parameter=stream_options)","type":"BadRequestError"}}`)
+				fmt.Fprint(w, `{"error":{"message":"Stream options can only be defined when `+"`stream=True`"+`. (parameter=stream_options)","type":"BadRequestError"}}`)
 				return
 			}
 			sawNonStream = true

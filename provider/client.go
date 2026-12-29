@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/rand"
 	"net/http"
 	"strings"
 	"time"
@@ -18,22 +17,22 @@ type ModelClient struct {
 	provider     Provider
 	providerType string
 	httpClient   *http.Client
-	topK int
+	topK         int
 }
 
 type chatRequest struct {
-	Model       string       `json:"model"`
-	Messages    []Message    `json:"messages"`
-	Temperature     *float64       `json:"temperature,omitempty"`
-	TopP            float64        `json:"top_p,omitempty"`
-	TopK            *int           `json:"top_k,omitempty"`
-	MaxTokens       *int           `json:"max_tokens,omitempty"`
-	Stream          bool           `json:"stream"`
-	StreamOptions   *streamOptions `json:"stream_options,omitempty"`
-	Tools           []ToolSchema   `json:"tools,omitempty"`
-	ToolChoice      string         `json:"tool_choice,omitempty"`
-	Thinking        *thinkingConfig `json:"thinking,omitempty"`
-	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
+	Model              string                 `json:"model"`
+	Messages           []Message              `json:"messages"`
+	Temperature        *float64               `json:"temperature,omitempty"`
+	TopP               float64                `json:"top_p,omitempty"`
+	TopK               *int                   `json:"top_k,omitempty"`
+	MaxTokens          *int                   `json:"max_tokens,omitempty"`
+	Stream             bool                   `json:"stream"`
+	StreamOptions      *streamOptions         `json:"stream_options,omitempty"`
+	Tools              []ToolSchema           `json:"tools,omitempty"`
+	ToolChoice         string                 `json:"tool_choice,omitempty"`
+	Thinking           *thinkingConfig        `json:"thinking,omitempty"`
+	ReasoningEffort    string                 `json:"reasoning_effort,omitempty"`
 	ChatTemplateKwargs map[string]interface{} `json:"chat_template_kwargs,omitempty"`
 	PresencePenalty    *float64               `json:"presence_penalty,omitempty"`
 
@@ -139,7 +138,7 @@ func ListModels(baseURL, apiKey string) ([]string, error) {
 		return nil, err
 	}
 	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer " + apiKey)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	client := &http.Client{Timeout: 20 * time.Second}
 	resp, err := client.Do(req)
@@ -215,28 +214,31 @@ func (mc *ModelClient) Chat(ctx context.Context, messages []Message, tools []Too
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
-	maxRetries := 3
-	for retry := 0; retry <= maxRetries; retry++ {
+	policy := defaultRetryPolicy()
+	for attempt := 0; ; attempt++ {
 		resp, err := mc.doRequest(ctx, body)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if mc.isTokenError(err.Error()) {
+			if mc.isTokenError(err.Error()) || IsRequestBodyLimitError(err.Error()) {
 				return nil, err
 			}
-			if retry < maxRetries {
-				time.Sleep(time.Duration(1+rand.Intn(3)) * time.Second)
-				continue
+			if attempt >= policy.MaxRetries {
+				return nil, exhausted(err)
 			}
-			return nil, err
+			if werr := sleepWithContext(ctx, retryDelay(attempt, nil, policy, time.Now())); werr != nil {
+				return nil, werr
+			}
+			continue
 		}
 
 		if resp.StatusCode != 200 {
 			respBody, _ := io.ReadAll(resp.Body)
+			retryHeader := resp.Header
 			resp.Body.Close()
 			errText := string(respBody)
-			if mc.isTokenError(errText) {
+			if mc.isTokenError(errText) || IsRequestBodyLimitError(errText) {
 				return &ChatResponse{Error: fmt.Sprintf("API error: %d - %s", resp.StatusCode, errText)}, nil
 			}
 			if isNonRetryableStatus(resp.StatusCode) {
@@ -245,8 +247,10 @@ func (mc *ModelClient) Chat(ctx context.Context, messages []Message, tools []Too
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if retry < maxRetries {
-				time.Sleep(time.Duration(1+rand.Intn(3)) * time.Second)
+			if attempt < policy.MaxRetries {
+				if werr := sleepWithContext(ctx, retryDelay(attempt, retryHeader, policy, time.Now())); werr != nil {
+					return nil, werr
+				}
 				continue
 			}
 			return &ChatResponse{Error: fmt.Sprintf("API error: %d - %s", resp.StatusCode, errText)}, nil
@@ -280,7 +284,6 @@ func (mc *ModelClient) Chat(ctx context.Context, messages []Message, tools []Too
 			Usage:            completion.Usage,
 		}, nil
 	}
-	return &ChatResponse{Error: "max retries exceeded"}, nil
 }
 
 func (mc *ModelClient) doRequest(ctx context.Context, body []byte) (*http.Response, error) {
@@ -312,8 +315,39 @@ func (mc *ModelClient) ModelName() string { return mc.modelName() }
 
 func isNonRetryableStatus(code int) bool {
 	switch code {
-	case 401, 402, 422:
+	case 401, 402, 413, 422:
 		return true
+	}
+	return false
+}
+
+// IsRequestBodyLimitError reports whether an API error says the HTTP request
+// body itself was rejected for exceeding a size limit (a gateway/proxy limit),
+// as opposed to the model's context window being exceeded. Such a request will
+// never succeed on retry with the same payload; the caller should shrink the
+// payload first.
+func IsRequestBodyLimitError(text string) bool {
+	lower := strings.ToLower(text)
+	keywords := []string{
+		"length limit exceeded",
+		"failed to buffer the request body",
+		"request body too large",
+		"request body is too large",
+		"request body exceeds",
+		"request entity too large",
+		"413 request entity too large",
+		"api error: 413",
+		"entity too large",
+		"payload too large",
+		"content too large",
+		"body size limit",
+		"payload exceeds the maximum size",
+		"request payload size exceeds",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
 	}
 	return false
 }

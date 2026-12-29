@@ -2,9 +2,13 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,7 +20,27 @@ import (
 
 const maxConcurrentBg = 4
 
+// defaultMaxSubagentDepth mirrors deepseek-harness tool-subagent's default
+// recursion cap: root (depth 0) may delegate to depth 1, and those children
+// may not delegate further unless the cap is raised explicitly.
+const defaultMaxSubagentDepth = 1
+
 const finishedJobTTL = 2 * time.Hour
+
+func subagentMaxDepth() int {
+	v := strings.TrimSpace(os.Getenv("MINICODE_SUBAGENT_MAX_DEPTH"))
+	if v == "" {
+		return defaultMaxSubagentDepth
+	}
+	if strings.EqualFold(v, "unlimited") {
+		return -1
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return defaultMaxSubagentDepth
+	}
+	return n
+}
 
 var agentNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
@@ -34,6 +58,7 @@ type SubagentJob struct {
 	ID          string
 	ParentID    string
 	Name        string
+	Path        string
 	Description string
 	Role        string
 	Goal        string
@@ -130,6 +155,10 @@ func (s *SubagentService) releaseName(parentID, name string) {
 }
 
 func (s *SubagentService) Dispatch(ctx context.Context, parentID string, spec tools.AgentSpec) (tools.AgentRun, error) {
+	depth := s.agentDepth(parentID) + 1
+	if maxDepth := subagentMaxDepth(); maxDepth >= 0 && depth > maxDepth {
+		return tools.AgentRun{}, fmt.Errorf("subagent depth %d exceeds maxDepth %d; this agent cannot delegate further", depth, maxDepth)
+	}
 	name, err := s.ReserveName(parentID, spec.Name)
 	if err != nil {
 		return tools.AgentRun{}, err
@@ -144,19 +173,30 @@ func (s *SubagentService) Dispatch(ctx context.Context, parentID string, spec to
 	}
 	s.releaseName(parentID, name)
 
+	path := name
+	if parentPath := s.agentPath(parentID); parentPath != "" {
+		path = parentPath + "/" + name
+	}
 	job := &SubagentJob{
-		ID: child.ID(), ParentID: parentID, Name: name,
+		ID: child.ID(), ParentID: parentID, Name: name, Path: path,
 		Description: spec.Description, Role: spec.Role, Goal: spec.Goal,
 		Status: "running", StartedAt: time.Now(), done: make(chan struct{}),
 	}
 
 	if !spec.Background {
 		s.registerJob(job)
-		slog.Info("sub-agent dispatched (foreground)", "child", child.ID(), "name", name, "role", spec.Role, "fork", spec.Fork)
-		content, reasoning, runErr := s.runChild(ctx, child, spec.Goal)
+		slog.Info("sub-agent dispatched (foreground)", "child", child.ID(), "name", path, "role", spec.Role, "fork", spec.Fork)
+		runCtx, cancel := context.WithCancel(ctx)
+		job.mu.Lock()
+		job.cancel = cancel
+		job.mu.Unlock()
+		content, reasoning, runErr := s.runChild(runCtx, child, spec.Goal)
 		s.settleJob(job, child, content, reasoning, runErr, false)
+		cancel()
 		run := tools.AgentRun{Name: name, ChildID: child.ID(), Status: "completed", Result: content}
 		switch {
+		case runErr != nil && (child.Status() == "interrupted" || errors.Is(runErr, context.Canceled)):
+			run.Status, run.Error = "canceled", "canceled"
 		case runErr != nil:
 			run.Status, run.Error = "failed", runErr.Error()
 		case child.Status() == "interrupted":
@@ -177,7 +217,7 @@ func (s *SubagentService) Dispatch(ctx context.Context, parentID string, spec to
 	if s.OnJobStart != nil {
 		s.OnJobStart(child.ID(), cancel)
 	}
-	slog.Info("sub-agent dispatched (background)", "child", child.ID(), "name", name, "role", spec.Role, "fork", spec.Fork)
+	slog.Info("sub-agent dispatched (background)", "child", child.ID(), "name", path, "role", spec.Role, "fork", spec.Fork)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -206,6 +246,133 @@ func (s *SubagentService) countRunning(parentID string) int {
 		}
 	}
 	return n
+}
+
+// ---- collaboration tree helpers -------------------------------------------
+
+type agentTreeRow struct {
+	SessionID   string
+	Name        string
+	Path        string
+	Description string
+	Role        string
+	Goal        string
+	Status      string
+	Depth       int
+}
+
+func (s *SubagentService) parentAndName(sessionID string) (parentID, name string) {
+	sess, err := s.mgr.Get(sessionID)
+	if err != nil || sess == nil {
+		return "", ""
+	}
+	rec := sess.Record()
+	name = metadataString(rec, "agent_name")
+	return rec.ParentID, name
+}
+
+// rootOf walks the parent chain to the root (lead) session of the tree.
+func (s *SubagentService) rootOf(sessionID string) string {
+	cur := sessionID
+	for i := 0; i < 64; i++ {
+		parent, _ := s.parentAndName(cur)
+		if parent == "" || parent == cur {
+			return cur
+		}
+		cur = parent
+	}
+	return cur
+}
+
+// agentDepth counts edges from the tree root: root is 0, direct child is 1.
+func (s *SubagentService) agentDepth(sessionID string) int {
+	depth := 0
+	cur := sessionID
+	for i := 0; i < 64; i++ {
+		parent, _ := s.parentAndName(cur)
+		if parent == "" || parent == cur {
+			return depth
+		}
+		depth++
+		cur = parent
+	}
+	return depth
+}
+
+// agentPath returns the slash-separated name path from the root, e.g.
+// "reviewer/checker". The root itself returns "".
+func (s *SubagentService) agentPath(sessionID string) string {
+	var segs []string
+	cur := sessionID
+	for i := 0; i < 64; i++ {
+		parent, name := s.parentAndName(cur)
+		if parent == "" {
+			break
+		}
+		if name == "" {
+			name = cur
+		}
+		segs = append(segs, name)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	for i, j := 0, len(segs)-1; i < j; i, j = i+1, j-1 {
+		segs[i], segs[j] = segs[j], segs[i]
+	}
+	return strings.Join(segs, "/")
+}
+
+func (s *SubagentService) isAncestor(ancestorID, targetID string) bool {
+	cur := targetID
+	for i := 0; i < 64; i++ {
+		parent, _ := s.parentAndName(cur)
+		if parent == "" || parent == cur {
+			return false
+		}
+		if parent == ancestorID {
+			return true
+		}
+		cur = parent
+	}
+	return false
+}
+
+// treeRows walks the full descendant tree under rootID in stable pre-order.
+func (s *SubagentService) treeRows(rootID string) []agentTreeRow {
+	out := make([]agentTreeRow, 0, 8)
+	visited := map[string]bool{rootID: true}
+	var walk func(parentID, parentPath string, depth int)
+	walk = func(parentID, parentPath string, depth int) {
+		rows, err := s.mgr.GetStore().ListChildAgents(parentID)
+		if err != nil {
+			slog.Warn("list child agents failed", "parent", parentID, "err", err)
+			return
+		}
+		for _, r := range rows {
+			if visited[r.SessionID] {
+				continue
+			}
+			visited[r.SessionID] = true
+			name := r.Name
+			if name == "" {
+				name = r.SessionID
+			}
+			path := name
+			if parentPath != "" {
+				path = parentPath + "/" + name
+			}
+			out = append(out, agentTreeRow{
+				SessionID: r.SessionID, Name: name, Path: path,
+				Description: r.Description, Role: r.Role, Goal: r.Goal,
+				Status: r.Status, Depth: depth,
+			})
+			walk(r.SessionID, path, depth+1)
+		}
+	}
+	walk(rootID, "", 1)
+	return out
 }
 
 func (s *SubagentService) prepare(parentID string, spec tools.AgentSpec, name string) (*Session, error) {
@@ -334,6 +501,9 @@ func (s *SubagentService) settleJob(job *SubagentJob, child *Session, content, r
 	interrupted := child.Status() == "interrupted"
 	job.mu.Lock()
 	switch {
+	case err != nil && (interrupted || errors.Is(err, context.Canceled)):
+		job.Status = "canceled"
+		job.Err = "canceled"
 	case err != nil:
 		job.Status = "failed"
 		job.Err = err.Error()
@@ -369,6 +539,10 @@ func (s *SubagentService) settleJob(job *SubagentJob, child *Session, content, r
 }
 
 func (s *SubagentService) settleNotice(job *SubagentJob) string {
+	displayName := job.Path
+	if displayName == "" {
+		displayName = job.Name
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "<agent name=\"%s\" state=\"%s\" role=\"%s\">\n", job.Name, job.Status, job.Role)
 	b.WriteString("System notice: a sub-agent finished a run. This text was injected by the runtime, ")
@@ -381,7 +555,7 @@ func (s *SubagentService) settleNotice(job *SubagentJob) string {
 		} else {
 			fmt.Fprintf(&b, "Its closing message:\n%s", util.TruncateRunes(job.Result, 1500))
 		}
-		fmt.Fprintf(&b, "\n\nSend it another message with send_message(agent=%q, ...) to follow up; its full conversation stays readable in its own session.", job.Name)
+		fmt.Fprintf(&b, "\n\nSend it another message with send_message(agent=%q, ...) to follow up; its full conversation stays readable in its own session.", displayName)
 	case "failed":
 		fmt.Fprintf(&b, "It failed: %s", job.Err)
 	case "canceled":
@@ -395,6 +569,24 @@ func (s *SubagentService) Send(parentID, agentRef, message string) (mode, name s
 	childID, name, err := s.Resolve(parentID, agentRef)
 	if err != nil {
 		return "", "", err
+	}
+	if childID == parentID {
+		return "", "", fmt.Errorf("cannot send a message to yourself")
+	}
+	// A sub-agent may report upward to the root agent ("lead"). The relayed
+	// message enters the root conversation as a normal injected user message.
+	if childID == s.rootOf(parentID) {
+		text := s.relayText(parentID, name, message)
+		running := s.mgr.TaskRunning(childID)
+		if e := s.mgr.InjectMessage(childID, text); e != nil {
+			return "", "", fmt.Errorf("could not deliver message to %q: %w", name, e)
+		}
+		if running {
+			slog.Info("message steered to running root agent", "target", name)
+			return "steer", name, nil
+		}
+		slog.Info("message delivered to root agent", "target", name)
+		return "wake", name, nil
 	}
 	child, err := s.mgr.Get(childID)
 	if err != nil || child == nil {
@@ -415,8 +607,12 @@ func (s *SubagentService) Send(parentID, agentRef, message string) (mode, name s
 		return "steer", name, nil
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
+	localName := name
+	if i := strings.LastIndex(localName, "/"); i >= 0 {
+		localName = localName[i+1:]
+	}
 	job := &SubagentJob{
-		ID: childID, ParentID: parentID, Name: name, Role: child.AgentRole(),
+		ID: childID, ParentID: parentID, Name: localName, Path: name, Role: child.AgentRole(),
 		Goal: message, Status: "running", StartedAt: time.Now(),
 		done: make(chan struct{}), cancel: cancel,
 	}
@@ -445,20 +641,26 @@ func (s *SubagentService) relayText(parentID, targetName, message string) string
 }
 
 func (s *SubagentService) nameOf(sessionID string) string {
+	if p := s.agentPath(sessionID); p != "" {
+		return p
+	}
 	s.mu.RLock()
 	for _, j := range s.jobs {
-		if j.ID == sessionID {
-			name := j.Name
-			s.mu.RUnlock()
-			if name != "" {
-				return name
+		if j.ID == sessionID && j.Name != "" {
+			name := j.Path
+			if name == "" {
+				name = j.Name
 			}
-			break
+			s.mu.RUnlock()
+			return name
 		}
 	}
 	s.mu.RUnlock()
 	sess, err := s.mgr.Get(sessionID)
 	if err == nil && sess != nil {
+		if sess.ParentID() == "" {
+			return tools.RootAgentName
+		}
 		if n := metadataString(sess.Record(), "agent_name"); n != "" {
 			return n
 		}
@@ -466,30 +668,71 @@ func (s *SubagentService) nameOf(sessionID string) string {
 	return tools.RootAgentName
 }
 
+// Resolve finds an agent anywhere in the caller's collaboration tree. Agents
+// can address each other by their path from the root (as shown by
+// list_agents, e.g. "reviewer/checker"), by a unique local name, by a
+// "lead/..." prefixed path, or by session id. A sub-agent may also address
+// its root as "lead"; the root addressing itself is rejected.
 func (s *SubagentService) Resolve(parentID, agentRef string) (childID, name string, err error) {
 	ref := strings.TrimSpace(agentRef)
 	if ref == "" {
 		return "", "", fmt.Errorf("missing agent name")
 	}
-	if ref == tools.RootAgentName {
-		return "", "", fmt.Errorf("%q is this conversation, not a sub-agent", ref)
+	rootID := s.rootOf(parentID)
+	if ref == tools.RootAgentName || ref == rootID {
+		if parentID == rootID {
+			return "", "", fmt.Errorf("%q is this conversation, not a sub-agent", ref)
+		}
+		return rootID, tools.RootAgentName, nil
 	}
+	rel := ref
+	if strings.HasPrefix(rel, tools.RootAgentName+"/") {
+		rel = strings.TrimPrefix(rel, tools.RootAgentName+"/")
+	}
+	rows := s.treeRows(rootID)
+	for _, r := range rows {
+		if r.SessionID == ref || r.SessionID == rel {
+			return r.SessionID, r.Path, nil
+		}
+	}
+	for _, r := range rows {
+		if r.Path == rel {
+			return r.SessionID, r.Path, nil
+		}
+	}
+	var matches []agentTreeRow
+	for _, r := range rows {
+		if r.Name == rel || strings.HasSuffix(r.Path, "/"+rel) {
+			matches = append(matches, r)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0].SessionID, matches[0].Path, nil
+	}
+	if len(matches) > 1 {
+		paths := make([]string, 0, len(matches))
+		for _, r := range matches {
+			paths = append(paths, r.Path)
+		}
+		sort.Strings(paths)
+		return "", "", fmt.Errorf("agent name %q is ambiguous; use its full path from list_agents: %s", ref, strings.Join(paths, ", "))
+	}
+	// Fallback for a live job whose session record has not been persisted yet.
 	s.mu.RLock()
+	type liveMatch struct{ id, name string }
+	var lives []liveMatch
 	for _, id := range s.byParent[parentID] {
-		if j, ok := s.jobs[id]; ok && (j.Name == ref || j.ID == ref) {
-			s.mu.RUnlock()
-			return id, j.Name, nil
+		if j, ok := s.jobs[id]; ok && (j.Name == rel || j.ID == ref || j.Path == rel) {
+			n := j.Path
+			if n == "" {
+				n = j.Name
+			}
+			lives = append(lives, liveMatch{id, n})
 		}
 	}
 	s.mu.RUnlock()
-	rows, err := s.mgr.GetStore().ListChildAgents(parentID)
-	if err != nil {
-		return "", "", fmt.Errorf("cannot list agents: %w", err)
-	}
-	for _, r := range rows {
-		if r.Name == ref || r.SessionID == ref {
-			return r.SessionID, r.Name, nil
-		}
+	if len(lives) == 1 {
+		return lives[0].id, lives[0].name, nil
 	}
 	return "", "", fmt.Errorf("no agent named %q in this conversation", ref)
 }
@@ -568,11 +811,8 @@ func (s *SubagentService) List(parentID string) []tools.JobInfo {
 	s.pruneFinished()
 	out := make([]tools.JobInfo, 0, 8)
 	seen := map[string]bool{}
-	rows, err := s.mgr.GetStore().ListChildAgents(parentID)
-	if err != nil {
-		slog.Warn("list child agents failed", "parent", parentID, "err", err)
-	}
-	for _, r := range rows {
+	rootID := s.rootOf(parentID)
+	for _, r := range s.treeRows(rootID) {
 		seen[r.SessionID] = true
 		if job, ok := s.job(r.SessionID); ok {
 			info := jobInfo(job)
@@ -582,6 +822,7 @@ func (s *SubagentService) List(parentID string) []tools.JobInfo {
 			if info.Name == "" {
 				info.Name = r.Name
 			}
+			info.Path = r.Path
 			out = append(out, info)
 			continue
 		}
@@ -591,19 +832,78 @@ func (s *SubagentService) List(parentID string) []tools.JobInfo {
 			status = r.Status
 		}
 		out = append(out, tools.JobInfo{
-			ID: r.SessionID, Name: r.Name, Description: r.Description,
+			ID: r.SessionID, Name: r.Name, Path: r.Path, Description: r.Description,
 			Role: r.Role, Goal: r.Goal, Status: status,
 		})
 	}
-	for _, id := range s.byParent[parentID] {
-		if seen[id] {
+	// Include any live jobs whose session row was not returned by the store
+	// walk (for example a transient wake before persistence settles).
+	s.mu.RLock()
+	live := make([]*SubagentJob, 0, len(s.jobs))
+	for _, j := range s.jobs {
+		live = append(live, j)
+	}
+	s.mu.RUnlock()
+	for _, j := range live {
+		if seen[j.ID] {
 			continue
 		}
-		if job, ok := s.job(id); ok {
-			out = append(out, jobInfo(job))
+		if j.ID != rootID && !s.isAncestor(rootID, j.ID) {
+			continue
 		}
+		info := jobInfo(j)
+		if info.Path == "" {
+			info.Path = s.agentPath(j.ID)
+		}
+		if info.Path == "" {
+			info.Path = j.Name
+		}
+		out = append(out, info)
 	}
 	return out
+}
+
+// Interrupt asks a descendant of parentID to stop its current run. It
+// enforces ancestor authority and returns immediately without waiting for the
+// child to settle.
+func (s *SubagentService) Interrupt(parentID, agentRef string) (string, error) {
+	targetID, name, err := s.Resolve(parentID, agentRef)
+	if err != nil {
+		return "", err
+	}
+	if targetID == parentID {
+		return "", fmt.Errorf("cannot interrupt yourself")
+	}
+	if !s.isAncestor(parentID, targetID) {
+		return "", fmt.Errorf("agent %q is not one of your descendants", name)
+	}
+	if !s.Cancel(targetID) {
+		return "", fmt.Errorf("agent %q is not running", name)
+	}
+	return name, nil
+}
+
+// Capacity reports how many agents are currently running in the caller's tree
+// and the shared background capacity limit.
+func (s *SubagentService) Capacity(parentID string) (running, limit int) {
+	rootID := s.rootOf(parentID)
+	s.mu.RLock()
+	live := make([]*SubagentJob, 0, len(s.jobs))
+	for _, j := range s.jobs {
+		live = append(live, j)
+	}
+	s.mu.RUnlock()
+	for _, j := range live {
+		if j.ID == rootID || !s.isAncestor(rootID, j.ID) {
+			continue
+		}
+		j.mu.Lock()
+		if j.Status == "running" {
+			running++
+		}
+		j.mu.Unlock()
+	}
+	return running, maxConcurrentBg
 }
 
 func (s *SubagentService) Cancel(id string) bool {
@@ -642,6 +942,7 @@ func jobInfo(j *SubagentJob) tools.JobInfo {
 	info := tools.JobInfo{
 		ID:          j.ID,
 		Name:        j.Name,
+		Path:        j.Path,
 		Description: j.Description,
 		Role:        j.Role,
 		Goal:        j.Goal,
@@ -655,4 +956,3 @@ func jobInfo(j *SubagentJob) tools.JobInfo {
 	}
 	return info
 }
-

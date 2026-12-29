@@ -240,6 +240,7 @@ func (pb *PromptBuilder) EnableAgentTools(mgr *SessionManager, sessionID string)
 	pb.Tools.Register(tools.NewSubagentForkTool(sessionID, dispatcher))
 	pb.Tools.Register(tools.NewSendMessageTool(sessionID, dispatcher))
 	pb.Tools.Register(tools.NewListAgentsTool(sessionID, dispatcher))
+	pb.Tools.Register(tools.NewInterruptAgentTool(sessionID, dispatcher))
 	waitTool := tools.NewWaitAgentTool(sessionID, dispatcher)
 	if s := mgr.Peek(sessionID); s != nil {
 		waitTool.SetInputWaiter(s)

@@ -635,5 +635,6 @@ func firstNonEmpty(vals ...string) string {
 // OmniTools returns the original-session computer-use tool set.  They talk to
 // the local Omni engine at OMNI_ENGINE_URL (default 127.0.0.1:9022).
 func OmniTools() []Tool {
-	return []Tool{NewOmniWindowsTool(), NewOmniLookTool(), NewOmniActTool(), NewOmniStopTool()}
+	return []Tool{NewOmniWindowsTool(), NewOmniLookTool(), NewOmniActTool(),
+		NewOmniTreeTool(), NewOmniElementTool(), NewOmniStopTool()}
 }

@@ -37,6 +37,8 @@ Agent 根据最新画面和这句指令连续操作任意窗口或整个桌面�
 | `omni_windows` | 列出可见顶层窗口的 hwnd / 标题 / 进程 / 尺寸 / 是否最小化，给 `omni_look` 选目标 |
 | `omni_look` | 选 `hwnd`，或 `window` / `proc` 标题/进程子串；空选择可以复用当前后台目标。启动/复用一个**后台** `SessionService` 流并返回照片（image part）+ `Snapshot token` |
 | `omni_act` | 必填 `snapshot_token` + `action`。向该快照对应的窗口投递一个 click / double_click / right_click / drag / type / key / scroll / wait，再取**动作后的新帧和下一个 token**，作为同一个工具结果的 image part 返回 |
+| `omni_tree` | 读取当前后台窗口的 Windows UI Automation 无障碍树，返回紧凑文本（元素编号 `e1`…、控件类型、名称、automation_id、disabled/offscreen、可选 `actions=` 提示）和 `tree_id`；不返回图片，不消耗 image token。可限 `max_depth`（默认 6）/ `max_elements`（默认 150）；`details=true` 才逐元素探测支持的 UIA 动作（较慢） |
+| `omni_element` | 对最近一次 `omni_tree` 快照里的一个元素执行 `op=invoke`（按 Invoke → Toggle → SelectionItem → ExpandCollapse → Legacy DoDefaultAction 依次尝试）或 `op=set_value`（需 `text`；按 Value → RangeValue → Legacy SetValue 尝试）。只走 UIA 模式，不动鼠标、不切前台；成功后快照作废，需重新 `omni_tree` |
 | `omni_stop` | 结束后台抓帧/窗口消息流，不关闭用户的应用 |
 
 `omni_look` / `omni_act` 的工具结果文字是给模型的说明，紧跟着的 JPEG image part
@@ -47,6 +49,19 @@ DWM 可见帧矩形，PrintWindow 回退帧用 `GetWindowRect`；两者绑定在
 `system_gated` 或截图失败时工具会拒绝，不会静默改用系统输入。一个 `omni_act` 的
 `dispatched/executed=true` 只说明窗口消息已投递，**不是界面已变化的证明**；模型要看
 下一张图（或工具文字中的 stale 提示）确认。
+
+`omni_tree` / `omni_element` 是截图路径之外的文本化快捷路径：按钮、菜单、列表、表单、
+输入框优先用无障碍树直接调用 UIA 模式，一次工具结果只有文本；需要看布局、画布、图形
+或点击坐标时继续用 `omni_look` / `omni_act`。引擎侧实现在
+`examples/plugins/computer-use/ax_tree.py`，HTTP 路由为 `POST /live/session/tree` 与
+`POST /live/session/element`。快照只保存纯数据（子索引路径、runtime id、控件类型），
+不跨请求持有 COM 对象；每次动作都在新的 UIA 线程上下文里按 hwnd 重取控件并校验
+runtime id / 控件类型 / 窗口矩形，不一致返回 `ELEMENT_STALE` 或 `WINDOW_CHANGED`，
+不会误点已经变化的控件。快照不绑定截图 token，但任何一次成功的 `omni_element`、
+`omni_act`、切换窗口、窗口移动/关闭或 `omni_stop` 都会使其失效。`invoke` 只使用
+UIA pattern（不发送鼠标消息），不支持的控件返回 `UNSUPPORTED_ACTION`，应回退到截图
+工具，绝不静默切换成系统输入。`details=true` 的 `actions` 仅作提示：Legacy
+`set_value` 只在 Edit/ComboBox/Document 等可编辑类型上标出。
 
 原会话工具只走 `input_mode=background`：`allow_system_input:false`、`grid:true`、
 抓图优先 WGC（`windows-capture==2.0.1`）、不可用时回退 non-blank PrintWindow。
@@ -83,8 +98,8 @@ python -m pip install -r examples\plugins\computer-use\requirements.txt  # Windo
 ```
 
 原 MiniCode 会话**不需要**执行上面的脚本才出现 Omni 工具；Windows 下默认工具列表里就有
-`omni_windows` / `omni_look` / `omni_act` / `omni_stop`（见上一节）。只要 9022 的
-computer-use engine 在跑，普通聊天里直接让模型用这些工具即可。
+`omni_windows` / `omni_look` / `omni_act` / `omni_tree` / `omni_element` / `omni_stop`
+（见上一节）。只要 9022 的 computer-use engine 在跑，普通聊天里直接让模型用这些工具即可。
 
 浏览器打开 **http://127.0.0.1:7501/omni**：
 

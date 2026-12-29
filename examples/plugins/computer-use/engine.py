@@ -1455,6 +1455,10 @@ def make_handler(engine, live=None, session=None):
                         out = session.send_task(str(body.get("instruction") or body.get("text") or ""))
                     elif path == "/live/session/act":
                         out = session.act_local(body.get("action"), body.get("snapshot_ts"))
+                    elif path == "/live/session/tree":
+                        out = session.tree(body)
+                    elif path == "/live/session/element":
+                        out = session.element(body)
                     elif path == "/live/session/abort":
                         out = session.abort()
                     elif path == "/live/session/stop":

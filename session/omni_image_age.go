@@ -5,68 +5,88 @@ import (
 	"encoding/base64"
 	"image"
 	"image/color"
+	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
 	"strings"
 
 	"github.com/user/mini_code/provider"
 	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 )
 
-// Omni keeps the current window screenshot in every tool result.  Leaving
-// every screenshot at its original size makes a long computer-use session
-// pay for every old frame again on every model call.  Keep the newest
-// observations sharp and shrink older ones: they are still useful as visual
-// memory, just not as the execution reference.
+// Tools such as Omni and read_image return image payloads inline as base64
+// data URLs. Leaving every observation at its original size makes a long
+// session pay for every old image again on every model call, and can push the
+// serialized request body past gateway limits long before the token window is
+// full. Keep the newest observations sharp and shrink older ones: they are
+// still useful as visual memory, just not as the execution reference.
 //
-// These are unexported on purpose: image aging is a context-budget policy for
-// Omni's own screenshots, not a generic rewrite of images returned by other
-// tools.  Only a direct call to ageOmniImages changes a message, so callers
-// that need the original transcript can simply keep their old slice.
+// These are unexported on purpose: image aging is a context-budget policy, not
+// a generic rewrite. Only a direct call to ageHistoryImages (or the request
+// body budget helpers) changes a message, so callers that need the original
+// transcript can simply keep their old slice.
 const (
-	omniImageKeepFull = 2
-	omniImageKeepWarm = 2
-	omniImageWarmSide = 512
-	omniImageOldSide  = 320
-	omniImageJPEGQual = 72
+	historyImageKeepFull = 2
+	historyImageKeepWarm = 2
+	historyImageWarmSide = 512
+	historyImageOldSide  = 320
+	historyImageJPEGQual = 72
 )
 
-type omniImageSlot struct {
+type historyImageSlot struct {
 	msg, part int
 	limit     int
 }
 
-// ageOmniImages walks only Omni tool results.  Images from the newest two Omni
-// tool messages stay full resolution; the next two are resized to 512px, and
-// every older Omni screenshot becomes a 320px thumbnail.  The process is
-// idempotent: once an image is small enough, later calls do not re-encode it.
+func isDataImagePart(part *provider.ContentPart) bool {
+	return part != nil && part.Type == "image_url" && part.ImageURL != nil &&
+		strings.HasPrefix(strings.ToLower(part.ImageURL.URL), "data:image/")
+}
+
+func cloneContentParts(parts []provider.ContentPart) []provider.ContentPart {
+	return append([]provider.ContentPart(nil), parts...)
+}
+
+// setContentParts replaces a message's multipart payload copy-on-write. Content
+// is cleared so GetText reflects the updated parts (messages loaded from the
+// store keep a cached text join in Content).
+func setContentParts(m *provider.Message, parts []provider.ContentPart) {
+	m.ContentParts = parts
+	m.Content = ""
+}
+
+// ageHistoryImages walks every tool result that carries an inline image. Images
+// from the newest two tool images stay full resolution; the next two are
+// resized to 512px, and every older one becomes a 320px thumbnail. The process
+// is idempotent: once an image is small enough, later calls do not re-encode
+// it.
 //
-// It returns the number of images actually rewritten.  It never fails a turn
+// It returns the number of images actually rewritten. It never fails a turn
 // because of a malformed image: such a part is left exactly as the tool
 // returned it.
-func ageOmniImages(messages []provider.Message) int {
-	var slots []omniImageSlot
+func ageHistoryImages(messages []provider.Message) int {
+	var slots []historyImageSlot
 	seen := 0
 	for mi := len(messages) - 1; mi >= 0; mi-- {
 		m := &messages[mi]
-		if m.Role != "tool" || !strings.HasPrefix(m.Name, "omni_") {
+		if m.Role != "tool" {
 			continue
 		}
 		for pi := len(m.ContentParts) - 1; pi >= 0; pi-- {
-			part := &m.ContentParts[pi]
-			if part.Type != "image_url" || part.ImageURL == nil ||
-				!strings.HasPrefix(strings.ToLower(part.ImageURL.URL), "data:image/") {
+			if !isDataImagePart(&m.ContentParts[pi]) {
 				continue
 			}
-			limit := omniImageOldSide
+			limit := historyImageOldSide
 			switch {
-			case seen < omniImageKeepFull:
+			case seen < historyImageKeepFull:
 				limit = 0 // untouched full-resolution observation
-			case seen < omniImageKeepFull+omniImageKeepWarm:
-				limit = omniImageWarmSide
+			case seen < historyImageKeepFull+historyImageKeepWarm:
+				limit = historyImageWarmSide
 			}
-			slots = append(slots, omniImageSlot{msg: mi, part: pi, limit: limit})
+			slots = append(slots, historyImageSlot{msg: mi, part: pi, limit: limit})
 			seen++
 		}
 	}
@@ -78,42 +98,50 @@ func ageOmniImages(messages []provider.Message) int {
 		if s.limit <= 0 {
 			continue
 		}
-		part := &messages[s.msg].ContentParts[s.part]
-		newURL, _, _, ok := shrinkImageDataURL(part.ImageURL.URL, s.limit)
+		m := &messages[s.msg]
+		oldURL := m.ContentParts[s.part].ImageURL.URL
+		newURL, _, _, ok := shrinkImageDataURL(oldURL, s.limit)
 		if !ok {
 			continue
 		}
-		part.ImageURL = &provider.ImageURL{URL: newURL}
+		parts := cloneContentParts(m.ContentParts)
+		parts[s.part].ImageURL = &provider.ImageURL{URL: newURL}
+		setContentParts(m, parts)
 		noteMsgs[s.msg] = true
 		changed++
 	}
 	for mi := range noteMsgs {
-		appendOmniImageAgeNote(&messages[mi])
+		appendImageAgeNote(&messages[mi])
 	}
 	return changed
 }
 
-// appendOmniImageAgeNote puts the fact that a history screenshot is now a
-// preview next to that screenshot's text.  The newest images intentionally
-// do not get this note; they are still the authoritative current frame.
-func appendOmniImageAgeNote(m *provider.Message) {
-	const note = "\n[Context aging: an earlier screenshot here is a low-resolution history preview. It is still useful as memory, but the newest screenshot in the conversation is the execution reference.]"
+// appendImageAgeNote puts the fact that a history observation is now a
+// low-resolution preview next to that image's text. The newest images
+// intentionally do not get this note; they are still sharp.
+func appendImageAgeNote(m *provider.Message) {
+	const note = "\n[Context aging: an earlier image here was downsized to a low-resolution preview to keep the conversation within request limits. It is still useful as memory; re-read the file or take a fresh observation if full detail is needed.]"
 	for i := len(m.ContentParts) - 1; i >= 0; i-- {
 		if m.ContentParts[i].Type != "text" {
 			continue
 		}
-		// An image can age from warm (512px) to small (320px) later.  One
+		// An image can age from warm (512px) to small (320px) later. One
 		// marker is enough; do not stack a second note for the same image.
 		if strings.Contains(m.ContentParts[i].Text, "Context aging:") {
 			return
 		}
-		m.ContentParts[i].Text = strings.TrimRight(m.ContentParts[i].Text, "\n ") + note
+		parts := cloneContentParts(m.ContentParts)
+		parts[i].Text = strings.TrimRight(parts[i].Text, "\n ") + note
+		setContentParts(m, parts)
 		return
 	}
 	// Defensive fallback for an image-only multipart message.
-	m.ContentParts = append([]provider.ContentPart{provider.NewTextPart(
-		"Earlier Omni screenshot (low-resolution history preview; the newest screenshot is authoritative).",
-	)}, m.ContentParts...)
+	parts := make([]provider.ContentPart, 0, len(m.ContentParts)+1)
+	parts = append(parts, provider.NewTextPart(
+		"Earlier tool image (low-resolution history preview).",
+	))
+	parts = append(parts, m.ContentParts...)
+	setContentParts(m, parts)
 }
 
 func shrinkImageDataURL(dataURL string, maxSide int) (string, int, int, bool) {
@@ -121,11 +149,12 @@ func shrinkImageDataURL(dataURL string, maxSide int) (string, int, int, bool) {
 	if comma < 0 || !strings.Contains(strings.ToLower(dataURL[:comma]), ";base64") {
 		return "", 0, 0, false
 	}
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(dataURL[comma+1:]))
-	if err != nil || len(raw) == 0 {
+	payload := strings.TrimSpace(dataURL[comma+1:])
+	if payload == "" {
 		return "", 0, 0, false
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	header := base64.NewDecoder(base64.StdEncoding, strings.NewReader(payload))
+	cfg, _, err := image.DecodeConfig(io.LimitReader(header, 1<<20))
 	if err != nil || cfg.Width < 1 || cfg.Height < 1 {
 		return "", 0, 0, false
 	}
@@ -134,6 +163,10 @@ func shrinkImageDataURL(dataURL string, maxSide int) (string, int, int, bool) {
 		long = cfg.Height
 	}
 	if long <= maxSide {
+		return "", 0, 0, false
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil || len(raw) == 0 {
 		return "", 0, 0, false
 	}
 	src, _, err := image.Decode(bytes.NewReader(raw))
@@ -150,7 +183,7 @@ func shrinkImageDataURL(dataURL string, maxSide int) (string, int, int, bool) {
 	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Over, nil)
 
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: omniImageJPEGQual}); err != nil {
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: historyImageJPEGQual}); err != nil {
 		return "", 0, 0, false
 	}
 	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), nw, nh, true

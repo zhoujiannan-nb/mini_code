@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/rand"
 	"net/http"
 	"strings"
 	"time"
@@ -116,28 +115,32 @@ func (mc *ModelClient) ChatStream(ctx context.Context, messages []Message, tools
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
-	maxRetries := 3
+	policy := defaultRetryPolicy()
 	var resp *http.Response
-	for retry := 0; retry <= maxRetries; retry++ {
-		resp, err = mc.doRequest(ctx, body)
-		if err != nil {
+	for attempt := 0; ; attempt++ {
+		var reqErr error
+		resp, reqErr = mc.doRequest(ctx, body)
+		if reqErr != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if mc.isTokenError(err.Error()) {
-				return nil, err
+			if mc.isTokenError(reqErr.Error()) || IsRequestBodyLimitError(reqErr.Error()) {
+				return nil, reqErr
 			}
-			if retry < maxRetries {
-				time.Sleep(time.Duration(1+rand.Intn(3)) * time.Second)
-				continue
+			if attempt >= policy.MaxRetries {
+				return nil, exhausted(reqErr)
 			}
-			return nil, err
+			if werr := sleepWithContext(ctx, retryDelay(attempt, nil, policy, time.Now())); werr != nil {
+				return nil, werr
+			}
+			continue
 		}
 		if resp.StatusCode != 200 {
 			respBody, _ := io.ReadAll(resp.Body)
+			retryHeader := resp.Header
 			resp.Body.Close()
 			errText := string(respBody)
-			if mc.isTokenError(errText) {
+			if mc.isTokenError(errText) || IsRequestBodyLimitError(errText) {
 				return &ChatResponse{Error: fmt.Sprintf("API error: %d - %s", resp.StatusCode, errText)}, nil
 			}
 			if isNonRetryableStatus(resp.StatusCode) {
@@ -146,8 +149,10 @@ func (mc *ModelClient) ChatStream(ctx context.Context, messages []Message, tools
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if retry < maxRetries {
-				time.Sleep(time.Duration(1+rand.Intn(3)) * time.Second)
+			if attempt < policy.MaxRetries {
+				if werr := sleepWithContext(ctx, retryDelay(attempt, retryHeader, policy, time.Now())); werr != nil {
+					return nil, werr
+				}
 				continue
 			}
 			return &ChatResponse{Error: fmt.Sprintf("API error: %d - %s", resp.StatusCode, errText)}, nil

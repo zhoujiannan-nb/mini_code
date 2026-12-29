@@ -42,7 +42,7 @@ func testImageSize(t *testing.T, dataURL string) (int, int) {
 	return cfg.Width, cfg.Height
 }
 
-func TestAgeOmniImagesKeepsNewestSharp(t *testing.T) {
+func TestAgeHistoryImagesKeepsNewestSharp(t *testing.T) {
 	var messages []provider.Message
 	for i := 0; i < 6; i++ {
 		m := provider.Message{Role: "tool", Name: "omni_act"}
@@ -53,7 +53,8 @@ func TestAgeOmniImagesKeepsNewestSharp(t *testing.T) {
 		})
 		messages = append(messages, m)
 	}
-	// A different tool's image must never be touched by the Omni policy.
+	// Tool images from other tools (for example read_image) follow the same
+	// aging policy: they are part of the same request-body budget.
 	other := provider.Message{Role: "tool", Name: "read_image"}
 	other.SetMultimodalContent([]provider.ContentPart{
 		provider.NewTextPart("manual inspection"),
@@ -62,15 +63,17 @@ func TestAgeOmniImagesKeepsNewestSharp(t *testing.T) {
 	messages = append(messages, other)
 
 	before := util.CountMessagesTokens(messages)
-	if changed := ageOmniImages(messages); changed != 4 {
-		t.Fatalf("changed = %d, want 4 (six Omni images: keep two full, two warm, two small)", changed)
+	// Newest two tool images stay full (read_image + omni 5), the next two
+	// become warm 512px previews, and the three oldest become 320px thumbnails.
+	if changed := ageHistoryImages(messages); changed != 5 {
+		t.Fatalf("changed = %d, want 5 (seven tool images: keep two full, two warm, three small)", changed)
 	}
 	after := util.CountMessagesTokens(messages)
 	if after >= before {
 		t.Fatalf("aging did not reduce estimated context: before=%d after=%d", before, after)
 	}
 
-	want := [][2]int{{320, 256}, {320, 256}, {512, 410}, {512, 410}, {1000, 800}, {1000, 800}}
+	want := [][2]int{{320, 256}, {320, 256}, {320, 256}, {512, 410}, {512, 410}, {1000, 800}, {1000, 800}}
 	for i, w := range want {
 		idx := len(messages[i].ContentParts) - 1
 		gotW, gotH := testImageSize(t, messages[i].ContentParts[idx].ImageURL.URL)
@@ -78,22 +81,27 @@ func TestAgeOmniImagesKeepsNewestSharp(t *testing.T) {
 			t.Fatalf("image %d = %dx%d, want %dx%d", i, gotW, gotH, w[0], w[1])
 		}
 	}
-	// The read_image observation keeps its original size.
 	gotW, _ := testImageSize(t, messages[6].ContentParts[1].ImageURL.URL)
 	if gotW != 1000 {
-		t.Fatalf("unrelated read_image was resized: width %d", gotW)
+		t.Fatalf("newest read_image was resized: width %d", gotW)
 	}
 	if !strings.Contains(messages[0].ContentParts[0].Text, "Context aging") {
 		t.Fatalf("aged message lost its preview marker: %q", messages[0].ContentParts[0].Text)
 	}
+	if !strings.Contains(messages[4].ContentParts[0].Text, "Context aging") {
+		t.Fatalf("aged warm image lost its preview marker: %q", messages[4].ContentParts[0].Text)
+	}
 	if strings.Contains(messages[5].ContentParts[0].Text, "Context aging") {
 		t.Fatalf("newest image should remain unannotated: %q", messages[5].ContentParts[0].Text)
+	}
+	if strings.Contains(messages[6].ContentParts[0].Text, "Context aging") {
+		t.Fatalf("newest read_image should remain unannotated: %q", messages[6].ContentParts[0].Text)
 	}
 
 	// A second call on the same transcript must be a no-op: no repeated
 	// recompression and no duplicated marker.
 	beforeSecond := util.CountMessagesTokens(messages)
-	changedAgain := ageOmniImages(messages)
+	changedAgain := ageHistoryImages(messages)
 	if changedAgain != 0 {
 		t.Fatalf("aging is not idempotent: changed %d again", changedAgain)
 	}

@@ -7,3 +7,6 @@ psutil>=7.2.2
 pywin32>=312
 websockets>=16.0
 windows-capture>=2.0.1; sys_platform == "win32"
+# omni_tree / omni_element (Windows UI Automation accessibility tree). Without
+# it those two tools return UIA_UNAVAILABLE; screenshot omni_look/omni_act work.
+uiautomation>=2.0.29; sys_platform == "win32"

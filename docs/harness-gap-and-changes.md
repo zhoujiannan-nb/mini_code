@@ -1,0 +1,142 @@
+# deepseek-harness 对比与改进落地（执行效率 / 多智能体协作 / Computer Use）
+
+> 对比对象：
+> - 本地 MiniCode：`D:\project_ai\mini_code`（Go 1.24，Windows）
+> - 本地克隆 deepseek-harness：`D:\project_ai\deepseek-harness`（TypeScript）
+>
+> 范围：只处理**执行效率、多智能体协作、computer use** 三个方向。
+> 按用户要求 **workflow 不做**（既不恢复也不做替代实现），详见「有意保留差距」。
+> 本轮在保留工作区原有未提交改动（请求体预算 / 413 恢复 / 历史图片缩放等）的基础上叠加。
+
+## 1. 结论摘要
+
+- **执行效率**：provider 层与 session 外层重试已按 harness `llm-retry` 思路统一——
+  `Retry-After` / `retry-after-ms` 优先、500 ms 起指数退避 + ±10% jitter、硬上限 10 s、
+  context 可取消、非可恢复 4xx/413 不重试；外层 loop 识别 `IsRetriesExhausted` 后不再重试，
+  消除了原先单次调用最多 4×4=16 个请求的重试相乘。正常路径的并发工具调度、流式解析、
+  图片/上下文裁剪逻辑均未引入额外串行化，执行效率不下降；限流与取消场景明显更快。
+- **多智能体协作**：对齐 harness subagent 的**整树命名空间 + 跨分支通信 + 祖先中断 +
+  深度上限 + 容量感知**。agent 有从 root 起算的斜杠 path（root 隐式 `lead`），
+  `list_agents` 返回整树与 capacity，`send_message` 可跨分支/向上发消息，
+  新增 `interrupt_agent`（仅祖先可中断后代，前台/后台子代理都支持取消），
+  新增默认 `maxDepth=1`（可用 `MINICODE_SUBAGENT_MAX_DEPTH` 调整或 `unlimited`）。
+- **Computer Use**：新增 Windows UI Automation 无障碍树文本路径——
+  `omni_tree`（不超过 max_depth / max_elements 的紧凑文本树 + `tree_id`）与
+  `omni_element`（按 UIA pattern 执行 `invoke` / `set_value`），不返回图片、不消耗
+  image token、不动鼠标/键盘、不切前台。快照只保存纯数据（子索引路径 + runtime id +
+  控件类型），每次动作在新 UIA 线程上下文重取控件并校验身份；不一致返回
+  `ELEMENT_STALE` / `WINDOW_CHANGED`，不会操作已变化的控件。
+- 测试：Go 全包测试全绿（见 §4），Python computer-use 测试 61 条全绿（新增
+  `test_ax_tree.py` 25 条），并用真实 Win32 子窗口完成 UIA `omni_tree` → `invoke`
+  Button → `set_value` Edit → 关闭窗口后 `WINDOW_GONE` 的端到端冒烟验证。
+
+## 2. 三方向差距与改动
+
+### 2.1 执行效率
+
+| 项目 | deepseek-harness | MiniCode 改动前 | 本轮落地 |
+|---|---|---|---|
+| LLM 重试退避 | `packages/llm/llm-retry` / `retry-policy.ts`：`Retry-After` 优先、指数退避+jitter、可取消 | `provider/client.go`、`provider/stream.go` 各自 `time.Sleep(1+rand.Intn(3) 秒)`；忽略 `Retry-After`；不可取消；413 也重试 | 新增 `provider/retry.go` 统一策略：`retry-after-ms` > `Retry-After`（秒/HTTP-date）> 指数退避；默认 3 次重试、500 ms 起始、10 s 硬上限、±10% jitter、Retry-After 上限 60 s；`sleepWithContext` 可即时取消；环境变量 `MINICODE_LLM_MAX_RETRIES` / `MINICODE_LLM_RETRY_BASE_MS` 可调 |
+| 不可重试判定 | 认证/请求错误不重试 | 401/402/422 不重试，但 413 与请求体超限错误会盲目重试 | 413 加入 `isNonRetryableStatus`；`IsRequestBodyLimitError` 命中直接返回，交给已有请求体预算逻辑缩减，不再浪费重试 |
+| 内外层重试相乘 | 单一重试预算 | provider 内 3 次 × `session/loop.go` 外层 3 次，传输失败最多 16 个请求；外层等待 1 s / 3 s | provider 耗尽后返回 `retriesExhaustedError`（`IsRetriesExhausted`）；`chatWithRetry` 遇到即返回；只有 200 后流中断等外层可恢复错误才外层重试，等待改为 1 s / 2 s 且 ctx-aware |
+| 请求体 / 图片预算 | 有 spill / compaction / 图片老化 | 上一轮已有 request body budget、413 恢复、`ageHistoryImages`（保留） | 本轮未回滚；与重试策略配合，413 不再重试而是先缩减 payload |
+| 工具并发 / 循环 | 并发子代理、流式工具调用 | 已有 `executeToolsConcurrent`、流式 tool call、后台子代理并发 `maxConcurrentBg=4` | 本轮**未改动**并发调度热路径；仅给 `list_agents` 增加 capacity 可见性；新增 `omni_tree`/`omni_element` 为可选工具，不影响既有工具执行路径 |
+
+### 2.2 多智能体协作
+
+| 能力 | deepseek-harness | MiniCode 改动前 | 本轮落地 |
+|---|---|---|---|
+| 命名 / 树结构 | `subagent/src/names.ts`、`list-children.ts`：root 为 `lead`，path 从 root 起斜杠分隔，整树 preorder | 只有父会话内局部名；无跨分支寻址；`list_agents` 不含完整树与 path | `SubagentJob.Path`；`agentPath` 生成 `a/b`；`Resolve` 支持 `lead/...` 前缀、session ID、完整 path、唯一局部名，重名返回歧义并列出候选 path；root 调 `Resolve(root,"lead")` 保持既有测试语义 |
+| 列表与容量 | `list_agents` 整树 + capacity | 只列局部 jobs，无容量 | `SubagentService.List` 从 root 走整棵后代树（visited 防环），填 path；`Capacity` 返回 root 树内 running 数与 `maxConcurrentBg`；`list_agents` 输出带 path 行，容量行仅在 limit>0 时显示 |
+| 跨分支 / 向上通信 | `send_message` 支持跨树；`wait_agent` | 目标解析只在局部/父链，不能跨分支，不能给 lead 发 | `Send` 支持跨分支与向 root（lead）投递；禁止给自己发；`relayText` 的 sender 使用 path（root 显示 `lead`）；resume/wake 用局部 name + Path |
+| 中断 | `interrupt_agent` 仅祖先可中断后代；不阻塞等待 | 无 | 新增 `InterruptAgentTool`（`interrupt_agent`），`SubagentService.Interrupt` 校验 Resolve → 禁止自中断 → 校验 ancestor → Cancel 并返回 path；前台子代理改为可取消 ctx；`settleJob`/前台返回把 canceled 标成 `canceled`；非运行态返回 `agent %q is not running`；未知 agent 提示用 path |
+| 深度上限 | `maxDepth` 默认 1，超限 `DEPTH_EXCEEDED` | 无 | `defaultMaxSubagentDepth=1`；`Dispatch` 入口计算 `agentDepth(parent)+1` 超限报 `subagent depth %d exceeds maxDepth %d; this agent cannot delegate further`；`MINICODE_SUBAGENT_MAX_DEPTH` 支持 0..N（0 禁止委派）、`unlimited`（-1），非法值回退 1 |
+| 权限与工具注册 | subagent 控制工具受权限控制 | 无 `interrupt_agent` | `EnableAgentTools` 注册 `interrupt_agent`；`agent/agent.go` basePermissions `allow`，`SuperAgentConfig` `deny` |
+
+### 2.3 Computer Use
+
+| 能力 | deepseek-harness | MiniCode 改动前 | 本轮落地 |
+|---|---|---|---|
+| 可见性 | UIA 无障碍树（元素 id、文本层级、invoke 等 pattern）作为截图外的结构化观察 | 只有截图：`omni_windows / omni_look / omni_act / omni_stop` | 新增 `omni_tree` / `omni_element`，共 6 个 omni 工具，默认在 Windows 注册；`basePermissions allow`，`SuperAgentConfig deny` |
+| 树抓取 | `getAccessibilityTree` 稳定快照、元素 id | 无 | `examples/plugins/computer-use/ax_tree.py`：`ControlFromHandle` + DFS preorder，`e1…` 元素 id，深度默认 6（1..12）、元素数默认 150（1..400），超限节点带 `…`/`truncated`；文本行含类型/名称/automation_id/`[disabled]`/`[offscreen]`；`details=true` 才额外探测 class 与支持的 `actions=invoke/toggle/set_value`（每节点缓存 pattern 探测结果，默认 false 避免额外 UIA 调用） |
+| 元素动作 | `invoke`、值设置等；较安全的后台路径优先 | 只能截图后发窗口消息点击/键入，依赖几何与动画 settle | `omni_element`：`invoke` 按 Invoke → Toggle → SelectionItem → ExpandCollapse（按当前状态展开/折叠）→ LegacyIAccessible DoDefaultAction 依次回退；`set_value` 按 Value → RangeValue（数字文本）→ Legacy SetValue 回退；只使用 UIA pattern，不发送鼠标消息、不进系统输入 |
+| 快照一致性 | 稳定快照与权限 | 截图 token 绑定几何 | 快照不跨请求持有 COM 对象；只存 path/runtime id/control_type；每次动作按 hwnd 在新 UIA 线程上下文重取控件，校验 path、控件类型、runtime id、窗口矩形；不一致返回 `ELEMENT_STALE` / `WINDOW_CHANGED`；关闭窗口返回 `WINDOW_GONE`；成功动作/`omni_act`/切窗口/`omni_stop` 都会使快照失效 |
+| 安全边界 | 后台优先，应用级授权/权限存储 | 原会话工具强制 `background`（无 system input） | `omni_tree`/`omni_element` 同样强制 `background`：拒绝 `virtual_input`（浏览器 CDP 会话）、`system_gated`、整桌面目标与无窗口目标；不修改 `/omni` 系统输入授权；Go 工具永远不切换到真实系统输入，错误提示回退 `omni_look + omni_act` |
+| 引擎接口 | — | 只有 `/live/session/start|state|frame|act|task|abort|stop` | `SessionService.tree()` / `element()`，POST `/live/session/tree`、`/live/session/element`；`state()` 暴露 `ax_tree` 概要；`requirements.txt` 增加 `uiautomation>=2.0.29; win32` |
+
+## 3. 改动文件清单
+
+- 执行效率
+  - `provider/retry.go`（新）：统一重试策略、`Retry-After` 解析、`sleepWithContext`、`IsRetriesExhausted`。
+  - `provider/client.go`、`provider/stream.go`：`Chat` / `ChatStream` 接入统一重试与 413 不可重试；`IsRequestBodyLimitError` 保留并叠加。
+  - `session/loop.go`：`chatWithRetry` 识别已耗尽错误、缩短外层等待且 ctx-aware。
+  - `provider/retry_test.go`（新）：Retry-After 解析/上限、退避边界、瞬时重试、ctx 取消、4xx 不重试、耗尽标记。
+- 多智能体协作
+  - `session/subagent.go`：Path/深度上限、整树 List、Resolve 全树寻址与歧义提示、Send 跨分支/lead、Interrupt、Capacity、canceled 结算。
+  - `tools/agents.go`：`JobInfo.Path`、`AgentInterruptor`/`AgentCapacityReporter` 可选接口、`list_agents` 输出 path/capacity、`interrupt_agent` 工具。
+  - `session/prompt.go`：注册 `interrupt_agent`。
+  - `agent/agent.go`：`interrupt_agent`、`omni_tree`、`omni_element` 权限（base allow / super deny）。
+  - `tools/agents_test.go`：新增 path/capacity 渲染、interrupt 校验/成功/不支持 dispatcher 测试。
+  - `session/subagent_tree_test.go`（新）：树 path/lead 前缀/局部名消歧/跨分支与向上发消息、重名拒绝、深度上限、祖先中断（含 sibling 拒绝、嵌套 path、前台取消、重复中断）、capacity。
+- Computer Use
+  - `examples/plugins/computer-use/ax_tree.py`（新）：UIA 树抓取、文本渲染、路径/runtime id 校验、invoke/set_value 模式回退、`capture_tree`/`perform_action` 每请求独立 UIA 线程上下文。
+  - `examples/plugins/computer-use/session_live.py`：`_ax_snapshot` 生命周期；`tree`/`element` 服务方法；act/stop/切换窗口/侧边动作失效；`state.ax_tree`。
+  - `examples/plugins/computer-use/engine.py`：POST `/live/session/tree`、`/live/session/element` 路由。
+  - `tools/omni_tree.go`（新）：`OmniTreeTool`、`OmniElementTool`、`omniErrorHint`；`tools/omni.go` 的 `OmniTools()` 注册 6 工具。
+  - `tools/omni_test.go`：fake 引擎补 tree/element 端点；新增转发/截断/details/校验/错误码提示测试；工具列表断言更新。
+  - `session/default_tools_test.go`：Windows 默认可见 omni 工具列表更新为 6 个。
+  - `examples/plugins/computer-use/tests/test_ax_tree.py`（新，25 条）：快照限制/裁剪/渲染、元素身份校验、pattern 优先级与回退、set_value 各分支、SessionService 快照生命周期与错误码。
+  - `examples/plugins/computer-use/requirements.txt`：加入 uiautomation 依赖。
+  - `docs/omni-demo.md`：工具表与行为/安全边界说明更新。
+
+## 4. 测试与验证证据
+
+已执行（Windows，工作目录 `D:\project_ai\mini_code`）：
+
+1. 构建与 vet
+   - `go build -mod=vendor ./agent ./approval ./channels ./config ./job ./plugin ./provider ./session ./tools ./util ./web .` → OK
+   - `go vet -mod=vendor ./agent ./approval ./channels ./config ./job ./plugin ./provider ./session ./tools ./util ./web .` → OK
+2. Go 全量包测试
+   - `go test -mod=vendor -count=1 ./agent/... ./approval/... ./channels/... ./config/... ./job/... ./plugin/... ./provider/... ./session/... ./tools/... ./util/... ./web/...`
+   - 结果：**全绿**（`channels` 12.5s、`config` 1.3s、`plugin` 11.9s、`provider` 2.9s、`session` 97.1s、`tools` 95.8s、`util` 0.7s、`web` 104.8s；`agent`/`approval`/`job` 无测试文件）。
+   - 首轮全量时发现 `TestRetryDelayHonorsRetryAfterAndBoundsBackoff` 暴露 jitter 在硬上限之后仍可 +10%（10.39 s）；已把硬上限钳制放到 jitter 之后，`provider` 复测通过。
+3. Python computer-use 测试
+   - `python -m unittest discover -s examples/plugins/computer-use/tests -p "test_*.py"` → 61 tests OK（约 15 s，含新增 `test_ax_tree.py` 25 条）。
+4. 真实 Windows UIA 冒烟（临时脚本，验证后已删除）
+   - 启动真实 Win32 子窗口（`MiniCodeAxSmoke`，含标准 `BUTTON` id=101 与 `EDIT` id=102）；
+   - `ax_tree.capture_tree(hwnd, details=True)`：9 个元素、127 ms、`tree_id` 正常，正确暴露 Button/Edit 及 `actions=invoke` / `actions=set_value`；
+   - `perform_action(..., "invoke")` 命中 Button：子进程收到 `WM_COMMAND` / BN_CLICKED，`clicked=1`；
+   - `perform_action(..., "set_value", "hello UIA")` 命中 Edit：`WM_GETTEXT` 与 `ValuePattern.Value` 都读到 `hello UIA`；
+   - 关闭窗口后用旧条目再动作：返回 `error_code=WINDOW_GONE`，不会误操作/抛裸 COM 异常。
+5. `TestOmniTreeAndElementForwarding` / `TestOmniTreeAndElementValidationAndErrors`：验证文本-only（无 image part）、参数转发、空字符串 `set_value`、错误码与提示、超限提示。
+
+## 5. 效率不下降分析
+
+- **正常聊天/工具路径**：未改动 `executeToolsConcurrent`、流式工具调用、子代理并发度；新增工具只在模型主动调用时工作。
+- **LLM 重试**：
+  - 旧实现每次退避固定 `1–3 s` 随机；新实现在无 `Retry-After` 时按 500 ms / 1 s / 2 s 指数退避（带 ±10% jitter，10 s 硬上限），首次重试最多等 550 ms 而非 1–3 s；
+  - 有 `Retry-After` / `retry-after-ms` 时按服务端指示等待（测试里 60 ms 即恢复，旧实现要等 1–3 s），429 限流时不会提前重发；
+  - 413/不可重试 4xx 不再做无意义的 1–3 s 退避重试；
+  - `sleepWithContext` 取消立即返回（旧 `time.Sleep` 会卡满退避，测试验证 80 ms context deadline 在 1 s 内返回且只发 1 次请求）；
+  - 取消内外层相乘：传输失败总请求数从最多 16 降为最多 4（provider 1 次 + 3 次重试），外层只对 200 后断流等错误重试；外层等待从 1 s / 3 s 降为 1 s / 2 s。
+- **Computer Use**：
+  - `omni_tree` 返回纯文本而非 JPEG image part，对按钮/列表/表单场景减少上下文 token 与模型视觉处理；限制默认 150 元素/深度 6，避免大 UI 树失控；`details=false` 默认不探测 pattern，减少 UIA 往返；
+  - `omni_element` 单次工具调用即可完成动作并返回结果，不等待 `omni_act` 的 400 ms 无变化判定/最多 3 s 的帧 settle，也不抓下一帧；真实冒烟 capture ~127 ms、单次 UIA pattern 动作约 0.5 s（含 COM/Provider 调用），仍显著小于「截图 + 动作 + 等帧 + 再截图」的链路；
+  - 快照只在 `SessionService.lock` 内做短临界区读写，和现有 `act_local` 串行边界一致，未引入全局锁或后台轮询。
+
+## 6. 有意保留差距 / 后续可选
+
+- **workflow**：按用户明确要求不做；`EnableAgentTools` 不注册、无替代实现（与既有迁移台账 B4 一致）。
+- **应用级授权 / 持久 allow-deny 存储**：harness `computer-use/cua` 有 `application-access.ts` / `permission-store.ts`；MiniCode 当前以「默认后台消息 / 新 UIA 工具仅 background」+ 权限表 allow/deny 控制，本轮未做按应用的持久授权 UI 与存储。若后续需要跨应用审批，可在 engine 侧加应用白名单并复用现有审批机制。
+- **UIA 慢/挂起进程隔离**：当前 UIA 调用在请求线程内执行（与 `SessionService.lock` 串行），遇到无响应应用可能阻塞该次请求直至 UIA 超时；尚未做独立进程/线程超时隔离。现有 `omni_look` 的 WGC/帧等待同样有超时边界，后续可为树抓取加子进程/超时 wrapper。
+- **子代理高级能力**：harness 的模型/预设按子代理选择、wait/park、out-of-process subagent、archive/catalog 等未移植；MiniCode 保留单进程内子代理与现有 `wait_agent` 语义。
+- **浏览器/隔离浏览器无障碍树**：`omni_tree`/`omni_element` 只支持原生窗口后台会话；`/omni` 的 CDP 隔离浏览器继续走 `cu_live`/截图链路（`virtual_input` 会话会被明确拒绝并给出提示）。
+- **前端**：本轮未改 `web/ui`，沿用现有工具展示；不需要重新构建前端。
+
+## 7. 验证记录
+
+- 最终一轮 `go test -mod=vendor -count=1 ./agent/... ./approval/... ./channels/... ./config/... ./job/... ./plugin/... ./provider/... ./session/... ./tools/... ./util/... ./web/...`：全绿（全部包 `ok` 或无测试文件）。
+- `go build` / `go vet`（可构建包集）：exit 0。
+- `python -m unittest discover -s examples/plugins/computer-use/tests -p "test_*.py"`：`Ran 61 tests ... OK`。
+- 真实 Win32 UIA 冒烟：`SMOKE OK`（Button invoke 触发 `WM_COMMAND`；Edit set_value 后 `WM_GETTEXT` 与 `ValuePattern.Value` 均为 `hello UIA`；关闭窗口后 `WINDOW_GONE`）。
+- 临时脚本目录 `_work_*_cu_smoke` 已在结束前删除。

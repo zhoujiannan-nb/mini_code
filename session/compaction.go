@@ -495,51 +495,53 @@ func compactionPromptBudget(client *provider.ModelClient, est tokenEstimator, to
 func fitCompactionRequest(req []provider.Message, client *provider.ModelClient, _ tokenEstimator, tools []provider.ToolSchema) []provider.Message {
 	raw := defaultTokenEstimator
 	budget := compactionPromptBudget(client, raw, tools)
-	if budget <= 0 || raw(req) <= budget {
-		return req
-	}
-	start := 0
-	if len(req) > 0 && req[0].Role == "system" {
-		start = 1
-	}
-	lastAssistant := -1
-	for i := len(req) - 1; i >= start; i-- {
-		if req[i].Role == "assistant" {
-			lastAssistant = i
-			break
+	if budget > 0 && raw(req) > budget {
+		start := 0
+		if len(req) > 0 && req[0].Role == "system" {
+			start = 1
 		}
-	}
-	for i := start; i < len(req)-1; i++ {
-		m := &req[i]
-		if i != lastAssistant {
-			m.ReasoningContent = ""
-		}
-		switch m.Role {
-		case "tool":
-			if pruned, ok := pruneToolText(m.GetText(), ""); ok {
-				m.SetTextContent(pruned)
+		lastAssistant := -1
+		for i := len(req) - 1; i >= start; i-- {
+			if req[i].Role == "assistant" {
+				lastAssistant = i
+				break
 			}
-		case "assistant":
-			for j := range m.ToolCalls {
-				tc := &m.ToolCalls[j]
-				if rep, ok := ageOutCallArgs(tc.Function.Name, tc.Function.Arguments); ok {
-					tc.Function.Arguments = rep
+		}
+		for i := start; i < len(req)-1; i++ {
+			m := &req[i]
+			if i != lastAssistant {
+				m.ReasoningContent = ""
+			}
+			switch m.Role {
+			case "tool":
+				if pruned, ok := pruneToolText(m.GetText(), ""); ok {
+					m.SetTextContent(pruned)
+				}
+			case "assistant":
+				for j := range m.ToolCalls {
+					tc := &m.ToolCalls[j]
+					if rep, ok := ageOutCallArgs(tc.Function.Name, tc.Function.Arguments); ok {
+						tc.Function.Arguments = rep
+					}
 				}
 			}
 		}
-	}
-	if raw(req) > budget {
-		for i := len(req) - 2; i >= start; i-- {
-			m := &req[i]
-			if m.Role == "tool" && raw([]provider.Message{*m}) > 512 {
-				t := truncateToBudget(*m, 512, raw)
-				m.SetTextContent(t.GetText())
+		if raw(req) > budget {
+			for i := len(req) - 2; i >= start; i-- {
+				m := &req[i]
+				if m.Role == "tool" && raw([]provider.Message{*m}) > 512 {
+					t := truncateToBudget(*m, 512, raw)
+					m.SetTextContent(t.GetText())
+				}
 			}
 		}
+		if raw(req) > budget && lastAssistant >= 0 {
+			req[lastAssistant].ReasoningContent = ""
+		}
 	}
-	if raw(req) > budget && lastAssistant >= 0 {
-		req[lastAssistant].ReasoningContent = ""
-	}
+	// Token-fitting alone does not protect against gateway body-size limits:
+	// compacting a history full of inline images still uploads all of them.
+	fitImagesToBodyBudget(req, tools, DefaultRequestBodyBytes, true)
 	return req
 }
 

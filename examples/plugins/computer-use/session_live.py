@@ -30,12 +30,19 @@ from typing import Any, Callable
 import win32gui
 from PIL import ImageGrab
 
+import ax_tree as AX
 import engine as E
 import input_background as BI
 import live as L
 import window_watch as WW
 
 FRAME_HEADER = struct.Struct("!dI")
+
+
+def _truthy(v: Any) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return bool(v)
 
 
 def _screen_rect() -> list[int]:
@@ -661,6 +668,23 @@ class SessionClient:
             t.join(timeout=1.0)
 
 
+class _AxUnavailable(Exception):
+    """Local session cannot serve an accessibility-tree request."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+    def payload(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"ok": False, "error": self.message}
+        # Keep the existing public shape for session-level errors; structured
+        # codes are reserved for snapshot/element conditions the model can fix.
+        if self.code in ("WINDOW_CHANGED", "WINDOW_MINIMIZED", "NO_TREE_SNAPSHOT"):
+            out["error_code"] = self.code
+        return out
+
+
 class SessionService:
     """The local half of an Omni control session, exposed as /live/session/*."""
 
@@ -679,6 +703,10 @@ class SessionService:
         self._last_action: dict[str, Any] = {}
         self._last_state_received = 0.0
         self._ws_url = ""
+        # Last accessibility-tree snapshot (plain data only: paths/runtime ids,
+        # never live UIA COM objects).  Cleared whenever the window changes,
+        # the session stops, or a screenshot action is executed.
+        self._ax_snapshot: dict[str, Any] | None = None
 
     def _event(self, kind: str, text: str, **extra: Any) -> None:
         self._event_seq += 1
@@ -883,6 +911,10 @@ class SessionService:
             return {"ok": False, "error_code": "WINDOW_CHANGED",
                     "error": "窗口位置/大小在快照后发生变化；请调用 omni_look 重新观察"}
         t0 = time.time()
+        # The window content is about to change; any accessibility snapshot is
+        # stale (paths/runtime ids are re-validated anyway, this just avoids
+        # presenting an outdated element list as current).
+        self._ax_snapshot = None
         try:
             res = E.execute_action(
                 action, stream.current_window(), int(meta["frame"][0]), int(meta["frame"][1]),
@@ -918,6 +950,158 @@ class SessionService:
             self._last_action = result
         return result
 
+    # -- accessibility tree (UIA) ------------------------------------------
+    def _ax_target_locked(self) -> tuple[Any, int, list[int], dict[str, Any]]:
+        """Validate the local session and return (stream, hwnd, rect, window).
+
+        Everything here is background-only: no system input, no browser/CDP
+        session and no whole-desktop target.
+        """
+        stream = self.stream
+        if stream is None:
+            raise _AxUnavailable("no_session", "没有正在运行的 Omni 本地会话；先调用 omni_look 选窗口")
+        if getattr(stream, "virtual_input", False):
+            raise _AxUnavailable("unsupported",
+                                 "本地会话工具只支持原生窗口；浏览器请使用 /omni 的隔离浏览器")
+        if getattr(stream, "input_mode", "background") != "background":
+            raise _AxUnavailable("unsupported",
+                                 "原会话工具只执行后台窗口消息，不会使用 /omni 页面的系统输入授权")
+        win = stream.current_window() or {}
+        hwnd = int(win.get("hwnd") or 0)
+        if not hwnd or win.get("screen"):
+            raise _AxUnavailable("unsupported",
+                                 "本地会话只对具体窗口提供无障碍树；整桌面请使用 omni_look 截图")
+        try:
+            if not win32gui.IsWindow(hwnd):
+                raise _AxUnavailable("WINDOW_CHANGED", "目标窗口已关闭；请调用 omni_windows 重新选择")
+            if win32gui.IsIconic(hwnd):
+                raise _AxUnavailable("WINDOW_MINIMIZED", "目标窗口已最小化；请先手动恢复窗口")
+            rect = [int(v) for v in win32gui.GetWindowRect(hwnd)]
+        except _AxUnavailable:
+            raise
+        except Exception:
+            raise _AxUnavailable("WINDOW_CHANGED", "目标窗口已关闭；请调用 omni_windows 重新选择")
+        return stream, hwnd, rect, dict(win)
+
+    def tree(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Read the UIA accessibility tree of the current background window."""
+        body = body if isinstance(body, dict) else {}
+        with self.lock:
+            try:
+                _, hwnd, rect, win = self._ax_target_locked()
+            except _AxUnavailable as e:
+                return e.payload()
+            res = AX.capture_tree(
+                hwnd,
+                max_depth=body.get("max_depth", AX.DEFAULT_MAX_DEPTH),
+                max_elements=body.get("max_elements", AX.DEFAULT_MAX_ELEMENTS),
+                details=_truthy(body.get("details")),
+            )
+            if not res.get("ok"):
+                return res
+            self._ax_snapshot = {
+                "tree_id": res["tree_id"], "hwnd": hwnd, "rect": list(rect),
+                "captured_at": res.get("captured_at") or time.time(),
+                "index": res.get("index") or {},
+                "text": res.get("text") or "",
+                "element_count": int(res.get("element_count") or 0),
+                "truncated": bool(res.get("truncated")),
+                "details": bool(res.get("details")),
+                "max_depth": res.get("max_depth"),
+                "max_elements": res.get("max_elements"),
+            }
+            return {
+                "ok": True,
+                "tree_id": res["tree_id"],
+                "hwnd": hwnd,
+                "window": {"hwnd": hwnd, "title": win.get("title") or "",
+                           "proc": win.get("proc") or "", "rect": list(rect)},
+                "text": self._ax_snapshot["text"],
+                "element_count": self._ax_snapshot["element_count"],
+                "truncated": self._ax_snapshot["truncated"],
+                "details": self._ax_snapshot["details"],
+                "max_depth": self._ax_snapshot["max_depth"],
+                "max_elements": self._ax_snapshot["max_elements"],
+                "capture_ms": int(res.get("capture_ms") or 0),
+                "captured_at": round(float(self._ax_snapshot["captured_at"]), 3),
+                "input_mode": "background",
+            }
+
+    def element(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Invoke one element of the latest accessibility tree snapshot."""
+        body = body if isinstance(body, dict) else {}
+        with self.lock:
+            try:
+                _, hwnd, rect, win = self._ax_target_locked()
+            except _AxUnavailable as e:
+                return e.payload()
+            snap = self._ax_snapshot
+            if snap is None:
+                return {"ok": False, "error_code": "NO_TREE_SNAPSHOT",
+                        "error": "尚无无障碍树快照；先调用 omni_tree，再对返回的元素调用 omni_element"}
+            tree_id = str(body.get("tree_id") or "").strip()
+            if tree_id and tree_id != snap.get("tree_id"):
+                return {"ok": False, "error_code": "ELEMENT_STALE",
+                        "error": "tree_id 与当前无障碍树快照不一致；请调用 omni_tree 重新获取"}
+            if hwnd != int(snap.get("hwnd") or 0):
+                self._ax_snapshot = None
+                return {"ok": False, "error_code": "ELEMENT_STALE",
+                        "error": "当前窗口已切换；请调用 omni_tree 重新获取无障碍树"}
+            snap_rect = snap.get("rect") or []
+            if snap_rect and any(abs(int(a) - int(b)) > 2 for a, b in zip(rect, snap_rect)):
+                self._ax_snapshot = None
+                return {"ok": False, "error_code": "WINDOW_CHANGED",
+                        "error": "窗口位置/大小在获取无障碍树后发生变化；请重新调用 omni_tree"}
+            eid = str(body.get("element_id") or "").strip()
+            if not eid:
+                return {"ok": False, "error": "缺少 element_id；从 omni_tree 文本树中选择元素编号",
+                        "tree_id": snap.get("tree_id")}
+            entry = (snap.get("index") or {}).get(eid)
+            if entry is None:
+                return {"ok": False, "error_code": "ELEMENT_STALE",
+                        "error": "元素 %s 不在当前无障碍树快照中（%s）；请重新调用 omni_tree"
+                                 % (eid, snap.get("tree_id")),
+                        "tree_id": snap.get("tree_id")}
+            op = str(body.get("op") or "invoke").strip().lower()
+            if op not in ("invoke", "set_value"):
+                return {"ok": False, "error_code": "UNSUPPORTED_ACTION",
+                        "error": "op 只支持 invoke 或 set_value"}
+            if op == "set_value" and body.get("text") is None:
+                return {"ok": False, "error": "set_value 需要 text 字段（字符串；可传空字符串清空）",
+                        "tree_id": snap.get("tree_id"), "element_id": eid}
+            text = "" if body.get("text") is None else str(body.get("text"))
+            t0 = time.time()
+            res = AX.perform_action(hwnd, entry, op, text)
+            exec_ms = int(res.get("exec_ms") if res.get("exec_ms") is not None
+                          else round((time.time() - t0) * 1000))
+            if not res.get("ok"):
+                if res.get("error_code") in ("ELEMENT_STALE", "WINDOW_GONE", "UIA_ERROR"):
+                    self._ax_snapshot = None
+                out = dict(res)
+                out.update({"ok": False, "tree_id": snap.get("tree_id"),
+                            "element_id": eid, "op": op, "exec_ms": exec_ms,
+                            "window": win, "input_mode": "background"})
+                return out
+            # An action may change the UI: force a fresh omni_tree before the
+            # next element operation (the screenshot path is unaffected).
+            self._ax_snapshot = None
+            out = {
+                "ok": True,
+                "executed": True,
+                "tree_id": snap.get("tree_id"),
+                "element_id": eid,
+                "op": op,
+                "action": res.get("action"),
+                "element": res.get("element") or {},
+                "window": win,
+                "input_mode": "background",
+                "exec_ms": exec_ms,
+                "ts": time.time(),
+            }
+            self._last_action = {"kind": "element", "action": out["action"],
+                                 "element_id": eid, "result": out, "time": time.time()}
+            return out
+
     def abort(self) -> dict[str, Any]:
         with self.lock:
             client = self.client
@@ -943,6 +1127,7 @@ class SessionService:
         self.session_id = ""
         self.remote_state = {}
         self.remote_ts = 0.0
+        self._ax_snapshot = None
         if stream is not None:
             try:
                 stream.stop()
@@ -1071,6 +1256,8 @@ class SessionService:
             self._last_action = {"action_id": aid, "action": action,
                                  "result": result, "snapshot_ts": snap_ts,
                                  "time": time.time()}
+            if result.get("executed"):
+                self._ax_snapshot = None
         client = self.client
         if client is not None and client.connected:
             try:
@@ -1100,6 +1287,10 @@ class SessionService:
                 "started_at": self.started_at,
                 "local_events": list(self.events)[-60:],
                 "last_action": self._last_action,
+                "ax_tree": ({"tree_id": self._ax_snapshot.get("tree_id"),
+                             "element_count": self._ax_snapshot.get("element_count"),
+                             "captured_at": self._ax_snapshot.get("captured_at")}
+                            if self._ax_snapshot is not None else None),
             }
         return out
 

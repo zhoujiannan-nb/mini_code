@@ -17,7 +17,7 @@ func TestDshSurfaceRegistered(t *testing.T) {
 			t.Fatalf("%s must be registered (dsh core surface); got %v", want, got)
 		}
 	}
-	omni := []string{"omni_windows", "omni_look", "omni_act", "omni_stop"}
+	omni := []string{"omni_windows", "omni_look", "omni_act", "omni_tree", "omni_element", "omni_stop"}
 	for _, want := range omni {
 		if runtime.GOOS == "windows" && !contains(got, want) {
 			t.Fatalf("%s must be visible to the default build agent on Windows (permission filter included); got %v", want, got)

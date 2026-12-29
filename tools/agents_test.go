@@ -7,16 +7,20 @@ import (
 )
 
 type fakeAgents struct {
-	lastSpec  AgentSpec
-	lastSend  string
-	lastAgent string
-	mode      string
-	sendName  string
-	sendErr   error
-	run       AgentRun
-	dispatchE error
-	list      []JobInfo
-	cancelled string
+	lastSpec      AgentSpec
+	lastSend      string
+	lastAgent     string
+	mode          string
+	sendName      string
+	sendErr       error
+	run           AgentRun
+	dispatchE     error
+	list          []JobInfo
+	cancelled     string
+	interruptName string
+	interruptErr  error
+	capRunning    int
+	capLimit      int
 }
 
 func (f *fakeAgents) Dispatch(_ context.Context, _ string, spec AgentSpec) (AgentRun, error) {
@@ -58,12 +62,26 @@ func (f *fakeAgents) Cancel(agent string) bool {
 
 func (f *fakeAgents) List(string) []JobInfo { return f.list }
 
+func (f *fakeAgents) Interrupt(_ string, agent string) (string, error) {
+	if f.interruptErr != nil {
+		return "", f.interruptErr
+	}
+	f.interruptName = agent
+	return agent, nil
+}
+
+func (f *fakeAgents) Capacity(string) (int, int) { return f.capRunning, f.capLimit }
+
 func TestAgentToolValidation(t *testing.T) {
 	d := &fakeAgents{}
 	tool := NewAgentTool()
 	tool.SetSessionContext("parent", d)
 
-	cases := []struct{ name string; params map[string]interface{}; want string }{
+	cases := []struct {
+		name   string
+		params map[string]interface{}
+		want   string
+	}{
 		{"no prompt", map[string]interface{}{"description": "x"}, "missing required parameter 'prompt'"},
 		{"no description", map[string]interface{}{"prompt": "do it"}, "missing required parameter 'description'"},
 		{"unknown role", map[string]interface{}{"prompt": "do it", "description": "x", "role": "no-such-role"}, "unknown role"},
@@ -161,6 +179,84 @@ func TestListAgentsRendersStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestListAgentsRendersPathsAndCapacity(t *testing.T) {
+	d := &fakeAgents{
+		capRunning: 2, capLimit: 4,
+		list: []JobInfo{
+			{ID: "c1", Name: "reviewer", Path: "reviewer", Role: "work", Description: "code review", Status: "running"},
+			{ID: "c2", Name: "checker", Path: "reviewer/checker", Role: "work", Description: "test checker", Status: "inactive"},
+		},
+	}
+	res, err := NewListAgentsTool("parent", d).Execute(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := res.Text
+	for _, want := range []string{
+		"Subagent capacity: running=2, limit=4",
+		"- lead  [this conversation]",
+		"- reviewer  [running]",
+		"- reviewer/checker  [inactive]",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("list_agents output missing %q:\n%s", want, text)
+		}
+	}
+	// Unknown-name hints should mention full paths too.
+	d.list = []JobInfo{{Name: "checker", Path: "reviewer/checker"}}
+	if hint := unknownAgentHint("parent", d); !strings.Contains(hint, "reviewer/checker") {
+		t.Fatalf("unknownAgentHint = %q, want full path", hint)
+	}
+}
+
+func TestInterruptAgentToolValidationAndSuccess(t *testing.T) {
+	d := &fakeAgents{}
+	tool := NewInterruptAgentTool("parent", d)
+	res, _ := tool.Execute(context.Background(), map[string]interface{}{})
+	if !strings.Contains(res.Text, "missing required parameter 'agent'") {
+		t.Fatalf("missing agent result = %q", res.Text)
+	}
+
+	d.interruptErr = context.DeadlineExceeded
+	d.list = []JobInfo{{Name: "worker", Path: "reviewer/worker"}}
+	res, _ = tool.Execute(context.Background(), map[string]interface{}{"agent": "reviewer/worker"})
+	if !strings.Contains(res.Text, "Error:") || !strings.Contains(res.Text, "Known agents: reviewer/worker") {
+		t.Fatalf("interrupt error result = %q", res.Text)
+	}
+
+	d.interruptErr = nil
+	res, _ = tool.Execute(context.Background(), map[string]interface{}{"agent": "reviewer/worker"})
+	if !strings.Contains(res.Text, `Interrupt requested for agent "reviewer/worker"`) || !strings.Contains(res.Text, "without waiting") {
+		t.Fatalf("interrupt success result = %q", res.Text)
+	}
+	if d.interruptName != "reviewer/worker" {
+		t.Fatalf("dispatcher got agent %q, want reviewer/worker", d.interruptName)
+	}
+}
+
+func TestInterruptAgentToolUnsupportedDispatcher(t *testing.T) {
+	// A dispatcher that does not implement AgentInterruptor reports a clear error.
+	tool := NewInterruptAgentTool("parent", onlyDispatcher{})
+	res, _ := tool.Execute(context.Background(), map[string]interface{}{"agent": "worker"})
+	if !strings.Contains(res.Text, "not supported") {
+		t.Fatalf("unsupported dispatcher result = %q", res.Text)
+	}
+}
+
+type onlyDispatcher struct{}
+
+func (onlyDispatcher) Dispatch(context.Context, string, AgentSpec) (AgentRun, error) {
+	return AgentRun{}, nil
+}
+func (onlyDispatcher) Send(string, string, string) (string, string, error) { return "", "", nil }
+func (onlyDispatcher) Resolve(string, string) (string, string, error)      { return "", "", nil }
+func (onlyDispatcher) Output(context.Context, string, bool, int) (string, error) {
+	return "", nil
+}
+func (onlyDispatcher) Status(string) (JobInfo, bool) { return JobInfo{}, false }
+func (onlyDispatcher) Cancel(string) bool            { return false }
+func (onlyDispatcher) List(string) []JobInfo         { return nil }
 
 func TestUnknownAgentHintListsNames(t *testing.T) {
 	d := &fakeAgents{

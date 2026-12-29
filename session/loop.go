@@ -81,6 +81,9 @@ type AgentLoop struct {
 
 	calib     *tokenCalibrator
 	estBefore int
+
+	requestBodyBudget   int
+	bodyLimitRecoveries int
 }
 
 func (l *AgentLoop) SetUserImages(images []string) { l.userImages = images }
@@ -478,6 +481,20 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 				})
 			}
 		}
+		// Bound the serialized request body independently of the token count:
+		// old inline images can exceed a gateway's body-size limit even when
+		// the estimated context fits comfortably in the model window.
+		if changed, forced, bytes := l.fitRequestBodyImageBudget(messages, l.toolDefinitions); changed {
+			l.persistTurn(turn, messages)
+			tokens = l.calibratedCount(messages)
+			if forced {
+				slog.Warn("request body over size budget: shrunk history images",
+					"turn", turn, "bytes", bytes, "budget", l.bodyBudget())
+				l.emitEvent(EventCompaction, turn, map[string]any{
+					"kind": "overflow-shrink", "phase": "done", "bytes": bytes,
+				})
+			}
+		}
 		if ctx.Err() != nil {
 			l.emitTaskEnd("interrupted", turn, "cancelled before compaction turn")
 			return &LoopResult{Interrupted: true, Messages: messages, Turns: turn}, nil
@@ -541,6 +558,13 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 					continue
 				}
 			}
+			if provider.IsRequestBodyLimitError(err.Error()) {
+				if next, ok := l.recoverFromRequestBodyLimit(messages, turn); ok {
+					messages = next
+					l.persistTurn(turn, messages)
+					continue
+				}
+			}
 			l.emitTaskEnd("failed", turn, err.Error())
 			return &LoopResult{Success: false, Messages: messages, Turns: turn, Error: err.Error()}, nil
 		}
@@ -552,9 +576,17 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 					continue
 				}
 			}
+			if provider.IsRequestBodyLimitError(resp.Error) {
+				if next, ok := l.recoverFromRequestBodyLimit(messages, turn); ok {
+					messages = next
+					l.persistTurn(turn, messages)
+					continue
+				}
+			}
 			l.emitTaskEnd("failed", turn, resp.Error)
 			return &LoopResult{Success: false, Messages: messages, Turns: turn, Error: resp.Error}, nil
 		}
+		l.bodyLimitRecoveries = 0
 
 		var usageEvent map[string]any
 		if u := resp.Usage; u != nil {
@@ -909,11 +941,11 @@ func (l *AgentLoop) handleToolCalls(ctx context.Context, messages []provider.Mes
 			})
 		}
 	}
-	// Omni puts its latest screenshot into every action result.  Keeping all of
-	// those screenshots at full size dominates the prompt for a long GUI task,
-	// but dropping them removes exactly the visual history needed for planning.
-	// Keep them as progressively smaller previews instead.
-	ageOmniImages(messages)
+	// Omni and read_image put image payloads inline into tool results. Keeping
+	// all of them at full size dominates the prompt (and the HTTP request body)
+	// for a long task, but dropping them removes the visual history needed for
+	// planning. Keep them as progressively smaller previews instead.
+	ageHistoryImages(messages)
 	return messages
 }
 
@@ -1467,10 +1499,17 @@ func (l *AgentLoop) chatWithRetry(ctx context.Context, turn int, messages []prov
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		// The provider already retried transport failures with its own
+		// backoff/Retry-After policy; retrying here again used to multiply a
+		// single call into up to 16 requests. Only stream-level failures that
+		// happen after a 200 response still benefit from the outer retry.
+		if provider.IsRetriesExhausted(err) {
+			return nil, err
+		}
 		if attempt == maxAttempts {
 			break
 		}
-		wait := time.Duration(2*attempt-1) * time.Second
+		wait := time.Duration(attempt) * time.Second
 		slog.Warn("LLM call failed, retrying", "turn", turn, "attempt", attempt, "wait_s", int(wait.Seconds()), "err", err)
 		select {
 		case <-ctx.Done():
