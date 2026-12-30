@@ -204,10 +204,15 @@
 
 - **合并后的模式与团队菜单**：`web/ui/js/components/Composer.js` 把原来并排的「选择模式」和「团队协作」两个 chip 合并为一个 `模式 · 团队开/关` 入口（`#btn-mode`，显示当前是完整/谨慎模式以及团队开/关，团队开启时整颗高亮），点击弹出统一菜单：上半部分是执行模式（完整模式/谨慎模式，沿用 `#mode-menu .mdm-item`），分隔线下方是团队协作开关（整行可点、`role="switch"`、`aria-checked`，`#btn-team-mode`）；切换团队模式不会关闭菜单，点击菜单外关闭。子会话（`parentId`）与 `super` 会话隐藏团队状态和菜单里的团队分区，只保留执行模式。沿用 `setTeamEnabled`（新会话走草稿并在首条消息携带 `team: true`，已有会话走 `POST /api/sessions/{id}/team`）。`web/ui/css/layers.css` 增加 `.chip-btn.mode-chip`、`.mode-chip-sep`、`.mdm-head`、`.mdm-sep`、`.mdm-team-item`、`.mdm-switch`、`.sr-only` 样式并移除旧 `.team-chip` 样式。
 - **主动团队工作流**：`session/prompt.go` 新增 `teamProactivePolicy`，Team 模式下紧跟 harness 逐字 `teamPolicy` 注入（system head 拆成「团队协作」+「团队主动协作」两个 part；保留 `teamPolicy` part 原文以兼容既有测试）：
-  - 多模块/多文件/多个无关 bug/并行调研时，Lead 先用 `team_task_create` 拆分任务（subject/description/write scopes/dependencies），再在同一条 assistant message 中用 `subagent` 按任务并行启动 teammate，给出唯一名字、短描述、任务 id、写范围和回报要求；
+  - 多模块/多文件/多个无关 bug/并行调研时，Lead 先并行调用 `team_task_create` 拆分任务（subject/description/write scopes/dependencies），拿到任务 id 后再在下一条 assistant message 中用 `subagent` 按任务并行启动 teammate，给出唯一名字、短描述、任务 id、写范围和回报要求；明确「不要在没有共享任务的情况下直接启动 teammate」；
   - teammate 读取 revision → claim → 完成 → complete；Lead 负责集成、审查与最终验证；
   - 真正单文件单步任务允许直接做。
   - `teamPolicyReminder(true)` 一并携带主动策略；`teamPolicyReminderForHistory` 对旧构建只含 `teamPolicy` 的 system head 在 Team 启用时视作未启用并补发一次新 reminder（旧会话也能获得主动流程），disabled 分支保持原行为。
+  - `agent/prompts/build.txt` 的委派步骤 2 同步说明 Team 模式下先建共享任务。
+- **Team 开关在运行中下一步生效（对齐 harness「后续步骤」语义）**：原来 `preparePromptTools` 只在 `Prompt` 开始时读一次 Team 状态，运行中切换开关要等下一个任务才生效，导致用户中途开启团队后模型在同一次任务里直接 `subagent` 拆分、任务板始终为 0。现在：
+  - `session/loop.go` 新增 `stepSync` 钩子，在每个模型步骤开始前（注入用户消息之后、压缩/计数之前）调用，可刷新 messages、工具定义和 system prompt；
+  - `session/session.go` 的 `Prompt` 注册该钩子：检测 `Teams().TeamEnabled(s.ID())` 与当前状态不一致时，开启调用 `pb.EnableTeamTools`（注册 4 个 `team_task_*`）、关闭调用 `pb.DisableTeamTools`（配合 `tools.ToolRegistry.Unregister` 从定义和可执行表中移除），重新过滤工具定义与 system prompt，并在对话尾部追加 `teamPolicyReminder(true)` 或 `teamPolicyReminder(false)` 提醒；不重写缓存中的 system head；
+  - 这样用户中途开启/关闭团队后，当前运行任务的下一步就能看到/失去团队工具和策略。
 - **子代理身份与深度提示**：`agentIdentityText`（`session/prompt.go`）按 harness `subagent:identity` 生成 root/child 身份说明（root 为 `lead`；child 说明由谁委派、自己的名字、root 是 `lead`、`send_message`/`list_agents` 用法，非 Team 下提示完成时 closing message 会作为自包含结果回传并可及时发消息）；`subagentDepthNotice` 在达到 maxDepth 时提示不要继续调用 `subagent`。`preparePromptTools` 为 root 和子代理设置，并在 system prompt 中新增「智能体身份」「委派深度」part。
 - **默认模式也引导主动委派**：`agent/prompts/build.txt` 的委派段改为 1-4 步明确流程（拆分独立工作流、同一消息并行启动多个有名字/描述/完整 prompt 的 subagent、不相交写范围、Lead 负责集成审查验证，单文件单步可直接做）；`agent/prompts/worker.txt` 要求遵循深度提示。
 - **并发与取消**：`session/subagent.go` 将 `maxConcurrentBg` 从 4 提到 8（与 harness `maxActiveSubagents` 默认一致）；`CancelAll` 改为 BFS 递归取消所有后代；`channels/channels.go` 的 `CancelTask` 同样递归取消所有后代外部任务（含孙代理）。
@@ -218,7 +223,8 @@
 ### 9.3 新增/更新测试
 
 - `session/agent_identity_test.go`（新）：身份/深度文案、PromptBuilder 身份与 Team 主动 part、root 与 child 的 `preparePromptTools`（子会话 title=description、identity/depth 存在、无 `subagent` 工具）。
-- `session/team_prompt_test.go`：`TestCompactionRebuildsSystemPromptForTeamPolicy` 新增旧 system head 仅含 `teamPolicy`、Team 启用时补发新 reminder 的用例。
+- `session/team_prompt_test.go`：`TestCompactionRebuildsSystemPromptForTeamPolicy` 新增旧 system head 仅含 `teamPolicy`、Team 启用时补发新 reminder 的用例；新增 `TestTeamToggleAppliesOnNextStepWithinSameRun`（运行中开启/关闭 Team 后，同一次任务的下一步请求立即出现/移除 4 个 `team_task_*` 工具并携带 reminder/retirement，system head 不变且 reminder 落盘）。
+- `tools/registry_test.go`：`TestUnregisterRemovesToolFromDefinitionsAndExecution`（Unregister 同时移除定义、查询和执行）。
 - `session/loop_repeat_test.go`：`TestNoNudgeOnRepeatedWaitAgent`（连续 4 次 `wait_agent` 不触发 repeat/alternate nudge）。
 - `tools/agents_test.go`：后台启动回执收敛断言（`started subagent reviewer`、<=120 字、不含子结果）。
 - `web/team_api_test.go`：`TestChildrenAPIExposesAgentIdentity`（children API 与 `/api/sessions/{id}` 返回 `agent_name`/`agent_description`）。
@@ -227,7 +233,7 @@
 ### 9.4 实机验证（隔离 7501，默认模型 DeepSeek-V4.1-Flash）
 
 - 隔离环境：`MINICODE_HOME` 指向临时目录，`web -p 7501`，工作区含 3 个有缺陷模块与 7 个 unittest（基线 4 fail）；7500 实例未触碰。
-- **Team 模式自然 prompt**（`team: true`，不额外提示“用多智能体”）：Lead 先并行 `team_task_create` 3 个任务（各自 writeScopes 为 `modules/auth.py`/`billing.py`/`report.py`），随后同一条消息启动 `auth-dev`/`billing-dev`/`report-dev` 三个子代理；三者各自 claim→修复→complete，Lead 连续 3 次 `wait_agent` 未被 nudge，最后读文件复核并跑通 7/7 测试；children API 返回 `agent_name` 与 `agent_description`，任务板 3 个任务全部 completed。
+- **Team 模式自然 prompt**（`team: true`，不额外提示“用多智能体”）：Lead 先并行 `team_task_create` 3 个任务（各自 writeScopes 为 `modules/auth.py`/`billing.py`/`report.py`），紧接着下一条 assistant message 并行启动 `auth-dev`/`billing-dev`/`report-dev` 三个子代理；三者各自 claim→修复→complete，Lead 连续 3 次 `wait_agent` 未被 nudge，最后读文件复核并跑通 7/7 测试；children API 返回 `agent_name` 与 `agent_description`，任务板 3 个任务全部 completed。
 - **非 Team 默认模式回归**：同一 prompt 下模型仍可正常串行修复并跑通 7/7，`children=[]`、`team.enabled=false`，无回归；这符合 harness 默认关闭 Team 的设计，同时输入区现在可一键开启团队协作。
 - **测量**：Team 流程从发送到全部子代理收敛并完成验证约 30–40 s（3 个 teammate 并行），任务板、子代理列表和最终验证链路全部打通。
 

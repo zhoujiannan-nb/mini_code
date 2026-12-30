@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -239,6 +240,144 @@ func TestTeamPolicyRemindersAcrossToggles(t *testing.T) {
 	}
 	if n := countMessagesMatching(rec.Messages, teamPolicyRetiredReminder); n != 1 {
 		t.Fatalf("persisted retirement reminders = %d, want 1", n)
+	}
+}
+
+func writeSSEToolCall(w http.ResponseWriter, name, args string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	body, _ := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{
+			"delta": map[string]any{"tool_calls": []any{map[string]any{
+				"index": 0, "id": "call_sync", "type": "function",
+				"function": map[string]any{"name": name, "arguments": args},
+			}}},
+			"finish_reason": "tool_calls",
+		}},
+	})
+	writeSSEChunk(w, string(body))
+	w.Write([]byte("data: [DONE]\n\n"))
+}
+
+// TestTeamToggleAppliesOnNextStepWithinSameRun covers toggling Team mode while
+// a task is running: the very next model step in the same run must see the new
+// tool set and the enable/retirement reminder, without waiting for a new user
+// message (matching harness's per-step Team mode resolution).
+func TestTeamToggleAppliesOnNextStepWithinSameRun(t *testing.T) {
+	cases := []struct {
+		name         string
+		initialTeam  bool
+		toggleTo     bool
+		wantSchemas  int
+		wantReminder string
+	}{
+		{
+			name:         "enabled mid-run",
+			initialTeam:  false,
+			toggleTo:     true,
+			wantSchemas:  4,
+			wantReminder: teamPolicyReminder(true),
+		},
+		{
+			name:         "disabled mid-run",
+			initialTeam:  true,
+			toggleTo:     false,
+			wantSchemas:  0,
+			wantReminder: teamPolicyRetiredReminder,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wd := t.TempDir()
+			target := filepath.Join(wd, "note.txt")
+			if err := os.WriteFile(target, []byte("hello"), 0o644); err != nil {
+				t.Fatalf("write temp file: %v", err)
+			}
+			readArgs, _ := json.Marshal(map[string]any{"file_path": target})
+
+			srv := &captureServer{}
+			srv.handler = func(w http.ResponseWriter, n int) {
+				if n == 1 {
+					writeSSEToolCall(w, "read", string(readArgs))
+					return
+				}
+				sseText(w, "done")
+			}
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+
+			client := newClientWithBudget(t, ts.URL, 128000, 200)
+			defer client.Close()
+			mgr, err := NewSessionManager(client, filepath.Join(t.TempDir(), "agent.db"))
+			if err != nil {
+				t.Fatalf("NewSessionManager: %v", err)
+			}
+			t.Cleanup(func() { _ = mgr.Close() })
+
+			var root *Session
+			toggled := false
+			mgr.SetSessionCallbackFactory(func(sessionID string) *SessionCallbacks {
+				return &SessionCallbacks{
+					OnToolStart: func(name string, params map[string]interface{}) {
+						if toggled || name != "read" || root == nil {
+							return
+						}
+						toggled = true
+						if err := mgr.Teams().TeamSetEnabled(root.ID(), tc.toggleTo); err != nil {
+							t.Errorf("TeamSetEnabled(%v): %v", tc.toggleTo, err)
+						}
+					},
+				}
+			})
+			root, err = mgr.CreateSessionRecord("mid-run toggle", "build", wd, nil)
+			if err != nil {
+				t.Fatalf("CreateSessionRecord: %v", err)
+			}
+			if tc.initialTeam {
+				if err := mgr.Teams().TeamSetEnabled(root.ID(), true); err != nil {
+					t.Fatalf("TeamSetEnabled(true): %v", err)
+				}
+			}
+
+			if _, _, err := root.Prompt(context.Background(), "check the file", nil, 4); err != nil {
+				t.Fatalf("Prompt: %v", err)
+			}
+			if srv.count() != 2 {
+				t.Fatalf("expected 2 model requests, got %d", srv.count())
+			}
+			if !toggled {
+				t.Fatal("tool start callback did not toggle Team mode")
+			}
+			req1, req2 := srv.at(0), srv.at(1)
+			if tc.initialTeam {
+				if got := teamSchemaCount(t, req1); got != 4 {
+					t.Fatalf("initial request exposed %d team schemas, want 4", got)
+				}
+			} else if got := teamSchemaCount(t, req1); got != 0 {
+				t.Fatalf("initial request exposed %d team schemas, want 0", got)
+			}
+			if got := teamSchemaCount(t, req2); got != tc.wantSchemas {
+				t.Fatalf("next-step request exposed %d team schemas, want %d", got, tc.wantSchemas)
+			}
+			if n := countReminderInRequest(t, req2, tc.wantReminder); n != 1 {
+				t.Fatalf("next-step request carries %d matching reminders, want 1", n)
+			}
+			// The cached system head remains untouched; the mode change is
+			// delivered as a tail reminder.
+			if sys := msgAt(t, req2, 0); tc.toggleTo && strings.Contains(sys.GetText(), teamPolicy) {
+				t.Fatal("mid-run toggle rewrote the cached system head")
+			}
+			last := len(req2.Messages) - 1
+			if final := msgAt(t, req2, last); final.Role != "user" || final.GetText() != tc.wantReminder {
+				t.Fatalf("next-step request tail = role %q content %q, want reminder", final.Role, final.GetText())
+			}
+			rec, err := mgr.GetStore().Get(root.ID())
+			if err != nil || rec == nil {
+				t.Fatalf("read persisted session: %v", err)
+			}
+			if n := countMessagesMatching(rec.Messages, tc.wantReminder); n != 1 {
+				t.Fatalf("persisted matching reminders = %d, want 1", n)
+			}
+		})
 	}
 }
 

@@ -36,9 +36,9 @@ Task changes do not end wait_agent calls, add inbox messages, or start idle agen
 // teamProactivePolicy sits next to the harness-verbatim teamPolicy and turns
 // Team mode into an explicit default workflow: split, create shared tasks,
 // then spawn one teammate per task instead of doing everything serially.
-const teamProactivePolicy = `Team mode is enabled — use it proactively. Act as the Team Lead. When a request contains more than one independent piece of work (separate modules or files, several unrelated bugs or questions, parallel research or verification), do NOT solve all of it serially yourself:
-1. Split the work into clear, disjoint workstreams and record each one on the shared task board with team_task_create (concise subject, actionable description, write scopes, dependencies when order matters).
-2. Immediately start one teammate per task in the same assistant message with subagent: give each a unique name (for example auth-dev, billing-dev, report-dev) and a short description, and tell each teammate which task id to claim, its exact write scope, and what to report back.
+const teamProactivePolicy = `Team mode is enabled — use it proactively. Act as the Team Lead. When a request contains more than one independent piece of work (separate modules or files, several unrelated bugs or questions, parallel research or verification), do NOT solve all of it serially yourself, and do NOT start teammates without shared tasks:
+1. Split the work into clear, disjoint workstreams. First create one shared task per workstream with team_task_create (send these calls in parallel in one assistant message; concise subject, actionable description, write scopes, dependencies when order matters).
+2. Then start one teammate per task with subagent in the same assistant message: give each a unique name (for example auth-dev, billing-dev, report-dev), the task id or subject it owns, its exact write scope, and what to report back.
 3. Teammates claim their task with team_task_update (reading the current revision from team_task_list or team_task_get first), do the work, and mark it completed.
 4. Keep integration, review, and the final verification for yourself; while teammates run you can review or prepare non-overlapping work, then collect their results and verify before the final answer. Use the shared task board to see progress.
 For a truly single-file, single-step request, doing it directly is fine.`
@@ -352,13 +352,30 @@ func (pb *PromptBuilder) EnableTeamTools(mgr *SessionManager, sessionID string) 
 	if board == nil {
 		return
 	}
+	pb.RegisterTeamTools(board, sessionID)
+	pb.teamPolicy = true
+	slog.Debug("team tools enabled", "session", sessionID)
+}
+
+// RegisterTeamTools registers the four shared task-board tools on an existing
+// builder. Used when Team mode turns on during a running step loop.
+func (pb *PromptBuilder) RegisterTeamTools(board *TeamService, sessionID string) {
 	pb.Tools.Register(tools.NewTeamTaskCreateTool(sessionID, board))
 	pb.Tools.Register(tools.NewTeamTaskListTool(sessionID, board))
 	pb.Tools.Register(tools.NewTeamTaskGetTool(sessionID, board))
 	pb.Tools.Register(tools.NewTeamTaskUpdateTool(sessionID, board))
-	pb.teamPolicy = true
-	slog.Debug("team tools enabled", "session", sessionID)
 }
+
+// DisableTeamTools removes the shared task-board tools and retracts the Team
+// policy so the next model step stops seeing or executing them.
+func (pb *PromptBuilder) DisableTeamTools() {
+	for _, name := range teamToolNames {
+		pb.Tools.Unregister(name)
+	}
+	pb.teamPolicy = false
+}
+
+var teamToolNames = []string{"team_task_create", "team_task_list", "team_task_get", "team_task_update"}
 
 func (pb *PromptBuilder) GetFilteredDefinitions(cfg *agent.AgentConfig) []provider.ToolSchema {
 	defs := pb.Tools.GetDefinitions(false)

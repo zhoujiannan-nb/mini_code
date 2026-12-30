@@ -573,6 +573,32 @@ func (s *Session) Prompt(ctx context.Context, goal string, images []string, maxT
 		loop.SetUserImages(images)
 	}
 	loop.SetInjections(s.DrainUserMessages)
+	teamOn := pb.teamPolicy
+	loop.SetStepSync(func(turn int, messages []provider.Message, currentPrompt string) ([]provider.Message, []provider.ToolSchema, string) {
+		if s.manager == nil || s.manager.Teams() == nil || s.record.AgentRole == "super" {
+			return messages, nil, currentPrompt
+		}
+		want := s.manager.Teams().TeamEnabled(s.ID())
+		if want == teamOn {
+			return messages, nil, currentPrompt
+		}
+		if want {
+			pb.EnableTeamTools(s.manager, s.ID())
+		} else {
+			pb.DisableTeamTools()
+		}
+		teamOn = want
+		reminder := provider.Message{Role: "user", Content: teamPolicyReminder(want)}
+		if n := len(messages); n == 0 || messages[n-1].GetText() != reminder.Content {
+			messages = appendTeamPolicyReminder(messages, reminder)
+		}
+		defs := pb.GetFilteredDefinitions(cfg)
+		if defs == nil {
+			defs = []provider.ToolSchema{}
+		}
+		slog.Info("team mode changed mid-run; syncing tools and prompt", "session", s.ID(), "enabled", want, "turn", turn)
+		return messages, defs, pb.BuildSystemPrompt(s.record.WorkDir, "")
+	})
 	loop.SetContextState(ctxState)
 	loop.SetOnContextUsage(s.onContextUsage)
 	if s.onUsage != nil {

@@ -29,6 +29,14 @@ func (r *ToolRegistry) RegisterAppended(t Tool) {
 	r.extra[t.Name()] = t
 }
 
+// Unregister removes a tool from both the regular and appended registries so
+// the next request no longer advertises or executes it (used when a mode such
+// as Team is turned off mid-run).
+func (r *ToolRegistry) Unregister(name string) {
+	delete(r.tools, name)
+	delete(r.extra, name)
+}
+
 func (r *ToolRegistry) Get(name string) Tool {
 	if t, ok := r.tools[name]; ok {
 		return t

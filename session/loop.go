@@ -79,6 +79,10 @@ type AgentLoop struct {
 
 	injections func() []string
 
+	// stepSync runs at the start of every model step so session-scoped modes
+	// (Team) can switch tools and guidance mid-run, matching harness behavior.
+	stepSync func(turn int, messages []provider.Message, systemPrompt string) ([]provider.Message, []provider.ToolSchema, string)
+
 	calib     *tokenCalibrator
 	estBefore int
 
@@ -89,6 +93,12 @@ type AgentLoop struct {
 func (l *AgentLoop) SetUserImages(images []string) { l.userImages = images }
 
 func (l *AgentLoop) SetInjections(fn func() []string) { l.injections = fn }
+
+// SetStepSync installs a per-step hook that may refresh messages, tool
+// definitions and the system prompt before each model request.
+func (l *AgentLoop) SetStepSync(fn func(turn int, messages []provider.Message, systemPrompt string) ([]provider.Message, []provider.ToolSchema, string)) {
+	l.stepSync = fn
+}
 
 func (l *AgentLoop) SetTokenCalibrator(c *tokenCalibrator) { l.calib = c }
 
@@ -428,6 +438,18 @@ func (l *AgentLoop) Run(ctx context.Context, systemPrompt, userMessage string, h
 				}
 				messages = append(messages, provider.Message{Role: "user", Content: t})
 				l.emitEvent(EventUserMessage, turn, map[string]any{"text": t, "source": "queued"})
+			}
+		}
+
+		if l.stepSync != nil {
+			if synced, defs, prompt := l.stepSync(turn, messages, systemPrompt); synced != nil {
+				messages = synced
+				if defs != nil {
+					l.toolDefinitions = defs
+				}
+				if prompt != "" {
+					systemPrompt = prompt
+				}
 			}
 		}
 
