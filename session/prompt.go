@@ -33,21 +33,29 @@ Use the names returned by subagent, subagent_fork, or list_agents as owner when 
 
 Task changes do not end wait_agent calls, add inbox messages, or start idle agents. Use send_message when another agent needs to act on a task.`
 
-// teamProactivePolicy sits next to the harness-verbatim teamPolicy and turns
-// Team mode into an explicit default workflow: split, create shared tasks,
-// then spawn one teammate per task instead of doing everything serially.
-const teamProactivePolicy = `Team mode is enabled — use it proactively. Act as the Team Lead. When a request contains more than one independent piece of work (separate modules or files, several unrelated bugs or questions, parallel research or verification), do NOT solve all of it serially yourself, and do NOT start teammates without shared tasks:
-1. Split the work into clear, disjoint workstreams. First create one shared task per workstream with team_task_create (send these calls in parallel in one assistant message; concise subject, actionable description, write scopes, dependencies when order matters).
-2. Then start one teammate per task with subagent in the same assistant message: give each a unique name (for example auth-dev, billing-dev, report-dev), the task id or subject it owns, its exact write scope, and what to report back.
-3. Teammates claim their task with team_task_update (reading the current revision from team_task_list or team_task_get first), do the work, and mark it completed.
-4. Keep integration, review, and the final verification for yourself; while teammates run you can review or prepare non-overlapping work, then collect their results and verify before the final answer. Use the shared task board to see progress.
-For a truly single-file, single-step request, doing it directly is fine.`
-
-// Retiring the Team board only retracts its instructions; the tools themselves
-// disappear from the next request. The wording matches deepseek-harness.
+// teamPolicyRetiredReminder retracts the Team policy when the mode is turned
+// off. It uses deepseek-harness's default retirement notice for a disabled
+// team:policy section; the tools themselves disappear from the next request.
 const teamPolicyRetiredReminder = `<system-reminder>
-The shared task board is no longer available. Its instructions no longer apply.
+The earlier instructions from team:policy no longer apply.
 </system-reminder>`
+
+// agentIdentityReminder wraps an updated identity snapshot appended to the tail
+// when Team mode changes a delegated subagent's messaging guidance. Keeping it
+// out of the system head preserves the cached prefix; the next compaction
+// folds the current identity back into the system prompt and drops snapshots.
+func agentIdentityReminder(identity string) string {
+	return "<system-reminder>\n<agent-identity-update>\n" + identity + "\n</agent-identity-update>\n</system-reminder>"
+}
+
+func isAgentIdentityReminder(m provider.Message) bool {
+	if m.Role != "user" {
+		return false
+	}
+	text := m.GetText()
+	return strings.HasPrefix(text, "<system-reminder>\n<agent-identity-update>\n") &&
+		strings.HasSuffix(text, "\n</agent-identity-update>\n</system-reminder>")
+}
 
 // teamPolicyReminder is the user-role system-reminder appended to the tail of
 // an existing conversation when Team mode is toggled mid-session. Keeping it
@@ -59,8 +67,7 @@ func teamPolicyReminder(enabled bool) string {
 	}
 	return "<system-reminder>\n" +
 		"Agent Teams is now enabled in this session. The following collaboration policy applies from now on:\n\n" +
-		teamPolicy + "\n\n" +
-		teamProactivePolicy +
+		teamPolicy +
 		"\n</system-reminder>"
 }
 
@@ -83,7 +90,7 @@ Use list_agents({}) to find your collaborator agents and their names.`
 	fmt.Fprintf(&b, "The root agent of your collaboration tree is %q.\n\n", tools.RootAgentName)
 	b.WriteString("To message other agents, use send_message({ agent: \"<agent-name>\", message: \"...\" }).\n")
 	if !teamEnabled {
-		b.WriteString("When you finish, your closing message is delivered back to the agent that delegated you as a self-contained result. " +
+		b.WriteString("When you finish, use send_message to send a self-contained result to the agent that delegated you. " +
 			"Message any agent as soon as a finding changes what it should do next; sending a message does not end your turn.\n")
 	}
 	b.WriteString("Use list_agents({}) to find your collaborator agents and their names.")
@@ -122,12 +129,6 @@ func teamPolicyReminderForHistory(history []provider.Message, want bool) (provid
 	if history[0].Role == "system" {
 		head := history[0].GetText()
 		state = strings.Contains(head, teamPolicy)
-		// System heads built before the proactive Team workflow existed only
-		// carry teamPolicy; treat them as not yet enabled when Team is wanted so
-		// the session receives the refreshed guidance once.
-		if state && want && !strings.Contains(head, teamProactivePolicy) {
-			state = false
-		}
 		known = true
 	}
 	for _, m := range history {
@@ -283,7 +284,6 @@ func (pb *PromptBuilder) BuildSystemPromptParts(workDir, extraContext string) []
 	}
 	if pb.teamPolicy {
 		add("团队协作", true, "\n"+teamPolicy+"\n")
-		add("团队主动协作", true, "\n"+teamProactivePolicy+"\n")
 	}
 	if extraContext != "" {
 		add("附加上下文", true, "\n# Additional Context\n\n"+extraContext+"\n")

@@ -383,12 +383,11 @@ func TestTeamToggleAppliesOnNextStepWithinSameRun(t *testing.T) {
 
 func TestCompactionRebuildsSystemPromptForTeamPolicy(t *testing.T) {
 	cases := []struct {
-		name                  string
-		teamEnabled           bool
-		oldSystemHasPolicy    bool
-		oldSystemHasProactive bool
-		wantPolicy            bool
-		wantReminder          string
+		name               string
+		teamEnabled        bool
+		oldSystemHasPolicy bool
+		wantPolicy         bool
+		wantReminder       string
 	}{
 		{
 			name:               "enabled mid-session",
@@ -398,12 +397,11 @@ func TestCompactionRebuildsSystemPromptForTeamPolicy(t *testing.T) {
 			wantReminder:       teamPolicyReminder(true),
 		},
 		{
-			name:                  "legacy enabled head without proactive guidance",
-			teamEnabled:           true,
-			oldSystemHasPolicy:    true,
-			oldSystemHasProactive: false,
-			wantPolicy:            true,
-			wantReminder:          teamPolicyReminder(true),
+			name:               "policy already in system head",
+			teamEnabled:        true,
+			oldSystemHasPolicy: true,
+			wantPolicy:         true,
+			wantReminder:       "",
 		},
 		{
 			name:               "disabled mid-session",
@@ -442,9 +440,6 @@ func TestCompactionRebuildsSystemPromptForTeamPolicy(t *testing.T) {
 			if tc.oldSystemHasPolicy {
 				oldSystem += "\n\n" + teamPolicy + "\n"
 			}
-			if tc.oldSystemHasProactive {
-				oldSystem += "\n" + teamProactivePolicy + "\n"
-			}
 			s.mu.Lock()
 			s.record.Messages = []provider.Message{
 				{Role: "system", Content: oldSystem},
@@ -467,10 +462,15 @@ func TestCompactionRebuildsSystemPromptForTeamPolicy(t *testing.T) {
 			}
 			compactionReq, afterReq := srv.at(0), srv.at(1)
 
-			// Before compaction the mid-session toggle was delivered as a tail
-			// reminder inside the compaction summary request.
-			if n := countReminderInRequest(t, compactionReq, tc.wantReminder); n != 1 {
-				t.Fatalf("compaction request reminder count = %d, want 1", n)
+			// Before compaction a mid-session toggle was delivered as a tail
+			// reminder inside the compaction summary request; an already-current
+			// system head needs no reminder.
+			if tc.wantReminder != "" {
+				if n := countReminderInRequest(t, compactionReq, tc.wantReminder); n != 1 {
+					t.Fatalf("compaction request reminder count = %d, want 1", n)
+				}
+			} else if n := countAllTeamReminders(t, compactionReq); n != 0 {
+				t.Fatalf("current policy added %d unexpected team reminders", n)
 			}
 
 			// After compaction the current system prompt heads the context.
@@ -512,5 +512,218 @@ func TestCompactionRebuildsSystemPromptForTeamPolicy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestChildIdentityUpdatesWhenTeamTogglesAcrossPrompts(t *testing.T) {
+	replies := []string{"child one", "child two", "child three"}
+	srv := &captureServer{}
+	srv.handler = func(w http.ResponseWriter, n int) {
+		if n <= len(replies) {
+			sseText(w, replies[n-1])
+			return
+		}
+		sseText(w, "unexpected extra reply")
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	client := newClientWithBudget(t, ts.URL, 128000, 200)
+	defer client.Close()
+	mgr, err := NewSessionManager(client, filepath.Join(t.TempDir(), "agent.db"))
+	if err != nil {
+		t.Fatalf("NewSessionManager: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	mgr.SetSubagents(NewSubagentService(mgr))
+
+	root := teamTestRoot(t, mgr)
+	child := teamTestChild(t, mgr, root.ID(), "reviewer")
+	expectedOff := agentIdentityText(false, "lead", "reviewer", false)
+	expectedOn := agentIdentityText(false, "lead", "reviewer", true)
+	run := func(goal string) capturedRequest {
+		t.Helper()
+		if _, _, err := child.Prompt(context.Background(), goal, nil, 2); err != nil {
+			t.Fatalf("Prompt(%q): %v", goal, err)
+		}
+		return srv.at(srv.count() - 1)
+	}
+
+	// Team off: the child identity asks it to send a self-contained result.
+	req1 := run("first")
+	if sys := msgAt(t, req1, 0); !strings.Contains(sys.GetText(), expectedOff) {
+		t.Fatalf("initial child system prompt missing Team-off identity:\n%s", sys.GetText())
+	}
+	if got := teamSchemaCount(t, req1); got != 0 {
+		t.Fatalf("disabled Team exposed %d team schemas", got)
+	}
+
+	// Toggle Team on before the next prompt: the cached system head stays put,
+	// and the next request carries an updated identity snapshot and policy.
+	if err := mgr.Teams().TeamSetEnabled(root.ID(), true); err != nil {
+		t.Fatalf("TeamSetEnabled(true): %v", err)
+	}
+	req2 := run("second")
+	if got := teamSchemaCount(t, req2); got != 4 {
+		t.Fatalf("enabled Team exposed %d team schemas, want 4", got)
+	}
+	if sys := msgAt(t, req2, 0); strings.Contains(sys.GetText(), teamPolicy) || strings.Contains(sys.GetText(), expectedOn) {
+		t.Fatal("enabling Team rewrote the cached child system head")
+	}
+	snapOn := agentIdentityReminder(expectedOn)
+	if n := countReminderInRequest(t, req2, snapOn); n != 1 {
+		t.Fatalf("Team-on child identity snapshot count = %d, want 1", n)
+	}
+	if n := countReminderInRequest(t, req2, teamPolicyReminder(true)); n != 1 {
+		t.Fatalf("Team-on policy reminder count = %d, want 1", n)
+	}
+
+	// Toggle back off: a new snapshot restores the report guidance and the
+	// retirement notice retracts the policy.
+	if err := mgr.Teams().TeamSetEnabled(root.ID(), false); err != nil {
+		t.Fatalf("TeamSetEnabled(false): %v", err)
+	}
+	req3 := run("third")
+	if got := teamSchemaCount(t, req3); got != 0 {
+		t.Fatalf("disabled Team exposed %d team schemas", got)
+	}
+	snapOff := agentIdentityReminder(expectedOff)
+	if n := countReminderInRequest(t, req3, snapOff); n != 1 {
+		t.Fatalf("Team-off child identity snapshot count = %d, want 1", n)
+	}
+	if got := msgAt(t, req3, len(req3.Messages)-2); got.Role != "user" || got.GetText() != teamPolicyRetiredReminder {
+		t.Fatalf("retirement reminder = role %q content %q", got.Role, got.GetText())
+	}
+	if got := msgAt(t, req3, len(req3.Messages)-1); got.Role != "user" || got.GetText() != "third" {
+		t.Fatalf("last message = role %q content %q", got.Role, got.GetText())
+	}
+	rec, err := mgr.GetStore().Get(child.ID())
+	if err != nil || rec == nil {
+		t.Fatalf("read persisted child: %v", err)
+	}
+	if n := countMessagesMatching(rec.Messages, snapOn); n != 1 {
+		t.Fatalf("persisted Team-on snapshots = %d, want 1", n)
+	}
+	if n := countMessagesMatching(rec.Messages, snapOff); n != 1 {
+		t.Fatalf("persisted Team-off snapshots = %d, want 1", n)
+	}
+}
+
+func TestChildIdentityUpdatesWhenTeamTogglesMidRun(t *testing.T) {
+	wd := t.TempDir()
+	target := filepath.Join(wd, "note.txt")
+	if err := os.WriteFile(target, []byte("hello"), 0o644); err != nil {
+		t.Fatalf("write temp file: %v", err)
+	}
+	readArgs, _ := json.Marshal(map[string]any{"file_path": target})
+
+	srv := &captureServer{}
+	srv.handler = func(w http.ResponseWriter, n int) {
+		if n == 1 {
+			writeSSEToolCall(w, "read", string(readArgs))
+			return
+		}
+		sseText(w, "done")
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	client := newClientWithBudget(t, ts.URL, 128000, 200)
+	defer client.Close()
+	mgr, err := NewSessionManager(client, filepath.Join(t.TempDir(), "agent.db"))
+	if err != nil {
+		t.Fatalf("NewSessionManager: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	mgr.SetSubagents(NewSubagentService(mgr))
+
+	toggled := false
+	var root *Session
+	mgr.SetSessionCallbackFactory(func(sessionID string) *SessionCallbacks {
+		return &SessionCallbacks{
+			OnToolStart: func(name string, params map[string]interface{}) {
+				if toggled || name != "read" || root == nil {
+					return
+				}
+				toggled = true
+				if err := mgr.Teams().TeamSetEnabled(root.ID(), true); err != nil {
+					t.Errorf("TeamSetEnabled(true): %v", err)
+				}
+			},
+		}
+	})
+	root = teamTestRoot(t, mgr)
+	parentID := root.ID()
+	child, err := mgr.CreateSessionRecord("team child reviewer", "work", wd, &parentID)
+	if err != nil {
+		t.Fatalf("create child session: %v", err)
+	}
+	child.mu.Lock()
+	if child.record.Metadata == nil {
+		child.record.Metadata = map[string]interface{}{}
+	}
+	child.record.Metadata["agent_name"] = "reviewer"
+	child.persistLocked()
+	child.mu.Unlock()
+
+	if _, _, err := child.Prompt(context.Background(), "check the file", nil, 3); err != nil {
+		t.Fatalf("child Prompt: %v", err)
+	}
+	if srv.count() != 2 {
+		t.Fatalf("expected 2 model requests, got %d", srv.count())
+	}
+	if !toggled {
+		t.Fatal("tool start callback did not toggle Team mode")
+	}
+	req1, req2 := srv.at(0), srv.at(1)
+	expectedOff := agentIdentityText(false, "lead", "reviewer", false)
+	expectedOn := agentIdentityText(false, "lead", "reviewer", true)
+	if got := teamSchemaCount(t, req1); got != 0 {
+		t.Fatalf("initial request exposed %d team schemas, want 0", got)
+	}
+	if sys := msgAt(t, req1, 0); !strings.Contains(sys.GetText(), expectedOff) {
+		t.Fatalf("initial child system prompt missing Team-off identity:\n%s", sys.GetText())
+	}
+	if got := teamSchemaCount(t, req2); got != 4 {
+		t.Fatalf("next-step request exposed %d team schemas, want 4", got)
+	}
+	if sys := msgAt(t, req2, 0); strings.Contains(sys.GetText(), teamPolicy) || strings.Contains(sys.GetText(), expectedOn) {
+		t.Fatal("mid-run toggle rewrote the cached child system head")
+	}
+	snapOn := agentIdentityReminder(expectedOn)
+	if n := countReminderInRequest(t, req2, snapOn); n != 1 {
+		t.Fatalf("next-step child identity snapshot count = %d, want 1", n)
+	}
+	if n := countReminderInRequest(t, req2, teamPolicyReminder(true)); n != 1 {
+		t.Fatalf("next-step policy reminder count = %d, want 1", n)
+	}
+	if final := msgAt(t, req2, len(req2.Messages)-1); final.Role != "user" || final.GetText() != teamPolicyReminder(true) {
+		t.Fatalf("next-step request tail = role %q content %q, want policy reminder", final.Role, final.GetText())
+	}
+	rec, err := mgr.GetStore().Get(child.ID())
+	if err != nil || rec == nil {
+		t.Fatalf("read persisted child: %v", err)
+	}
+	if n := countMessagesMatching(rec.Messages, snapOn); n != 1 {
+		t.Fatalf("persisted child identity snapshots = %d, want 1", n)
+	}
+}
+
+func TestRebuildContextStripsAgentIdentityReminder(t *testing.T) {
+	identity := agentIdentityText(false, "lead", "reviewer", true)
+	msgs := []provider.Message{
+		{Role: "system", Content: "SYS"},
+		{Role: "user", Content: "task"},
+		{Role: "user", Content: agentIdentityReminder(identity)},
+		{Role: "user", Content: teamPolicyReminder(false)},
+	}
+	out, ok := RebuildContext(msgs, "summary", 10, 10000)
+	if !ok {
+		t.Fatal("RebuildContext did not rebuild")
+	}
+	for i, m := range out {
+		if isAgentIdentityReminder(m) || isTeamPolicyReminder(m) {
+			t.Fatalf("rebuilt message %d still carries Team transition state: %q", i, m.GetText())
+		}
 	}
 }

@@ -443,6 +443,18 @@ func (s *Session) stopBackground(reason string) {
 	ex.Close()
 }
 
+// childIdentityText rebuilds the delegated-subagent identity guidance for the
+// given Team state. Root identity is independent of Team mode.
+func (s *Session) childIdentityText(teamOn bool) string {
+	if s.manager == nil || s.manager.Subagents() == nil || s.record.ParentID == "" {
+		return ""
+	}
+	svc := s.manager.Subagents()
+	parent, _ := svc.parentAndName(s.ID())
+	self := svc.agentPath(s.ID())
+	return agentIdentityText(false, svc.nameOf(parent), self, teamOn)
+}
+
 func (s *Session) preparePromptTools() (*agent.AgentConfig, *PromptBuilder, *tools.ContextState, error) {
 	cfg := s.agentCfg
 	if cfg == nil {
@@ -485,9 +497,7 @@ func (s *Session) preparePromptTools() (*agent.AgentConfig, *PromptBuilder, *too
 		if isRootSession {
 			pb.SetAgentIdentity(agentIdentityText(true, "", tools.RootAgentName, teamOn))
 		} else {
-			parent, _ := svc.parentAndName(s.ID())
-			self := svc.agentPath(s.ID())
-			pb.SetAgentIdentity(agentIdentityText(false, svc.nameOf(parent), self, teamOn))
+			pb.SetAgentIdentity(s.childIdentityText(teamOn))
 			pb.SetDepthNotice(subagentDepthNotice(svc.agentDepth(s.ID()), subagentMaxDepth()))
 		}
 	}
@@ -588,6 +598,13 @@ func (s *Session) Prompt(ctx context.Context, goal string, images []string, maxT
 			pb.DisableTeamTools()
 		}
 		teamOn = want
+		if identity := s.childIdentityText(want); identity != "" && identity != pb.identity {
+			pb.SetAgentIdentity(identity)
+			snapshot := provider.Message{Role: "user", Content: agentIdentityReminder(identity)}
+			if n := len(messages); n == 0 || messages[n-1].GetText() != snapshot.Content {
+				messages = appendTeamPolicyReminder(messages, snapshot)
+			}
+		}
 		reminder := provider.Message{Role: "user", Content: teamPolicyReminder(want)}
 		if n := len(messages); n == 0 || messages[n-1].GetText() != reminder.Content {
 			messages = appendTeamPolicyReminder(messages, reminder)
@@ -634,6 +651,15 @@ func (s *Session) Prompt(ctx context.Context, goal string, images []string, maxT
 		}
 	}
 	if reminder, need := teamPolicyReminderForHistory(history, pb.teamPolicy); need {
+		// A delegated subagent's identity depends on Team mode (report guidance
+		// is only present while Team is off). Append a current identity snapshot
+		// next to the policy reminder when the cached system head predates it.
+		if len(history) > 0 && history[0].Role == "system" {
+			if identity := s.childIdentityText(pb.teamPolicy); identity != "" {
+				snapshot := provider.Message{Role: "user", Content: agentIdentityReminder(identity)}
+				history = appendTeamPolicyReminder(history, snapshot)
+			}
+		}
 		history = appendTeamPolicyReminder(history, reminder)
 	}
 	s.mu.Unlock()

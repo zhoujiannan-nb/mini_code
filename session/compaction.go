@@ -182,7 +182,7 @@ func RebuildContextEst(messages []provider.Message, summary string, keep, budget
 			}
 			continue
 		}
-		if IsCompactRequest(m) || IsWorkerNotice(m) || isTeamPolicyReminder(m) {
+		if IsCompactRequest(m) || IsWorkerNotice(m) || isTeamPolicyReminder(m) || isAgentIdentityReminder(m) {
 			continue
 		}
 		history = append(history, m)

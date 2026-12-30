@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/user/mini_code/agent"
+	"github.com/user/mini_code/provider"
 	"github.com/user/mini_code/tools"
 )
 
@@ -34,14 +35,14 @@ func TestAgentIdentityAndDepthNoticeText(t *testing.T) {
 		`The root agent of your collaboration tree is "lead".`,
 		"send_message",
 		"list_agents",
-		"delivered back to the agent that delegated you",
+		"When you finish, use send_message to send a self-contained result to the agent that delegated you.",
 	} {
 		if !strings.Contains(child, want) {
 			t.Fatalf("child identity missing %q:\n%s", want, child)
 		}
 	}
 	teamChild := agentIdentityText(false, "reviewer", "reviewer/checker", true)
-	if strings.Contains(teamChild, "delivered back to the agent that delegated you") {
+	if strings.Contains(teamChild, "send a self-contained result") {
 		t.Fatalf("team child should report through shared tasks, got:\n%s", teamChild)
 	}
 	if !strings.Contains(teamChild, `Your name is "reviewer/checker".`) {
@@ -60,7 +61,7 @@ func TestAgentIdentityAndDepthNoticeText(t *testing.T) {
 	}
 }
 
-func TestPromptBuilderIdentityAndTeamProactiveParts(t *testing.T) {
+func TestPromptBuilderIdentityAndTeamPolicyParts(t *testing.T) {
 	pb := &PromptBuilder{agentConfig: &agent.AgentConfig{Prompt: "persona"}, teamPolicy: true}
 	pb.SetAgentIdentity(agentIdentityText(true, "", tools.RootAgentName, true))
 	pb.SetDepthNotice(subagentDepthNotice(1, 1))
@@ -78,21 +79,38 @@ func TestPromptBuilderIdentityAndTeamProactiveParts(t *testing.T) {
 	if team == nil || team.Text != "\n"+teamPolicy+"\n" {
 		t.Fatalf("team policy part changed: %+v", team)
 	}
-	proactive := partByLabel(parts, "团队主动协作")
-	if proactive == nil || !strings.Contains(proactive.Text, "team_task_create") ||
-		!strings.Contains(proactive.Text, "same assistant message") {
-		t.Fatalf("team proactive part = %+v", proactive)
+	if proactive := partByLabel(parts, "团队主动协作"); proactive != nil {
+		t.Fatalf("team policy must not add a forced workflow part: %+v", proactive)
 	}
 	reminder := teamPolicyReminder(true)
-	if !strings.Contains(reminder, teamPolicy) || !strings.Contains(reminder, teamProactivePolicy) {
-		t.Fatalf("enable reminder must carry both policies: %q", reminder)
+	if !strings.Contains(reminder, teamPolicy) {
+		t.Fatalf("enable reminder must carry the harness Team policy: %q", reminder)
 	}
-	if strings.Contains(reminder, teamPolicy+"\n\n\n") {
-		t.Fatal("unexpected blank line split in reminder")
+	if !strings.Contains(teamPolicyReminder(false), "The earlier instructions from team:policy no longer apply.") {
+		t.Fatalf("retirement wording must match harness's disabled team:policy notice: %q", teamPolicyReminder(false))
 	}
 	full := pb.BuildSystemPrompt("C:\\work", "")
 	if strings.Count(full, teamPolicy) != 1 {
 		t.Fatalf("team policy should appear exactly once in system prompt, got %d", strings.Count(full, teamPolicy))
+	}
+	for _, forced := range []string{"use it proactively", "do NOT start teammates", "do NOT solve", "team_task_create"} {
+		if strings.Contains(full, forced) || strings.Contains(reminder, forced) {
+			t.Fatalf("team guidance must not force a workflow; found %q", forced)
+		}
+	}
+}
+
+func TestAgentIdentityReminderRoundTrip(t *testing.T) {
+	identity := agentIdentityText(false, "lead", "reviewer", false)
+	msg := provider.Message{Role: "user", Content: agentIdentityReminder(identity)}
+	if !isAgentIdentityReminder(msg) {
+		t.Fatal("agent identity reminder was not recognized")
+	}
+	if isAgentIdentityReminder(provider.Message{Role: "user", Content: teamPolicyReminder(true)}) {
+		t.Fatal("team policy reminder must not be treated as an identity reminder")
+	}
+	if isAgentIdentityReminder(provider.Message{Role: "assistant", Content: agentIdentityReminder(identity)}) {
+		t.Fatal("non-user message must not be treated as an identity reminder")
 	}
 }
 
