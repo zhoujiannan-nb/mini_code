@@ -165,6 +165,7 @@ func (s *SessionStore) initDB() {
 	s.migrateMessageBlob()
 	s.initEvents()
 	s.initWorkers()
+	s.migrateWorkDirs()
 }
 
 func (s *SessionStore) migrateMessageBlob() {

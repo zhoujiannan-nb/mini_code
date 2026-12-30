@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,26 @@ import (
 	"github.com/user/mini_code/session"
 	"github.com/user/mini_code/util"
 )
+
+// ensureWorkspaceDir recreates a missing session workspace only when its
+// parent directory still exists. This prevents a stale/deleted workspace root
+// (e.g. an old renamed folder) from being resurrected on every task start.
+func ensureWorkspaceDir(wd string) {
+	if wd == "" {
+		return
+	}
+	if st, err := os.Stat(wd); err == nil && st.IsDir() {
+		return
+	}
+	parent := filepath.Dir(filepath.Clean(wd))
+	if st, err := os.Stat(parent); err != nil || !st.IsDir() {
+		slog.Warn("skip recreating missing session workspace whose parent is absent", "dir", wd, "parent", parent)
+		return
+	}
+	if err := os.MkdirAll(wd, 0o755); err != nil {
+		slog.Warn("ensure session workspace failed", "dir", wd, "err", err)
+	}
+}
 
 const (
 	KindUser      = "user"
@@ -509,9 +530,7 @@ func (h *Hub) process(m Message) {
 	defer lock.Unlock()
 
 	if wd := sess.WorkDir(); wd != "" {
-		if err := os.MkdirAll(wd, 0o755); err != nil {
-			slog.Warn("ensure session workspace failed", "dir", wd, "err", err)
-		}
+		ensureWorkspaceDir(wd)
 	}
 
 	taskCtx, cancel := context.WithCancel(h.getRunCtx())
