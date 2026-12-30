@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"runtime"
@@ -32,6 +33,16 @@ Use the names returned by subagent, subagent_fork, or list_agents as owner when 
 
 Task changes do not end wait_agent calls, add inbox messages, or start idle agents. Use send_message when another agent needs to act on a task.`
 
+// teamProactivePolicy sits next to the harness-verbatim teamPolicy and turns
+// Team mode into an explicit default workflow: split, create shared tasks,
+// then spawn one teammate per task instead of doing everything serially.
+const teamProactivePolicy = `Team mode is enabled — use it proactively. Act as the Team Lead. When a request contains more than one independent piece of work (separate modules or files, several unrelated bugs or questions, parallel research or verification), do NOT solve all of it serially yourself:
+1. Split the work into clear, disjoint workstreams and record each one on the shared task board with team_task_create (concise subject, actionable description, write scopes, dependencies when order matters).
+2. Immediately start one teammate per task in the same assistant message with subagent: give each a unique name (for example auth-dev, billing-dev, report-dev) and a short description, and tell each teammate which task id to claim, its exact write scope, and what to report back.
+3. Teammates claim their task with team_task_update (reading the current revision from team_task_list or team_task_get first), do the work, and mark it completed.
+4. Keep integration, review, and the final verification for yourself; while teammates run you can review or prepare non-overlapping work, then collect their results and verify before the final answer. Use the shared task board to see progress.
+For a truly single-file, single-step request, doing it directly is fine.`
+
 // Retiring the Team board only retracts its instructions; the tools themselves
 // disappear from the next request. The wording matches deepseek-harness.
 const teamPolicyRetiredReminder = `<system-reminder>
@@ -48,8 +59,45 @@ func teamPolicyReminder(enabled bool) string {
 	}
 	return "<system-reminder>\n" +
 		"Agent Teams is now enabled in this session. The following collaboration policy applies from now on:\n\n" +
-		teamPolicy +
+		teamPolicy + "\n\n" +
+		teamProactivePolicy +
 		"\n</system-reminder>"
+}
+
+// agentIdentityText mirrors deepseek-harness's subagent:identity context: every
+// agent in the collaboration tree is told its own name, its parent, the root
+// name, and how to reach the other agents.
+func agentIdentityText(isRoot bool, parent, self string, teamEnabled bool) string {
+	if isRoot {
+		return `You are the root agent. Your name is "` + tools.RootAgentName + `".
+
+To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).
+Use list_agents({}) to find your collaborator agents and their names.`
+	}
+	if self == "" {
+		self = "agent"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are a subagent delegated by agent %q.\n", parent)
+	fmt.Fprintf(&b, "Your name is %q.\n", self)
+	fmt.Fprintf(&b, "The root agent of your collaboration tree is %q.\n\n", tools.RootAgentName)
+	b.WriteString("To message other agents, use send_message({ agent: \"<agent-name>\", message: \"...\" }).\n")
+	if !teamEnabled {
+		b.WriteString("When you finish, your closing message is delivered back to the agent that delegated you as a self-contained result. " +
+			"Message any agent as soon as a finding changes what it should do next; sending a message does not end your turn.\n")
+	}
+	b.WriteString("Use list_agents({}) to find your collaborator agents and their names.")
+	return b.String()
+}
+
+// subagentDepthNotice matches deepseek-harness's delegation depth context when
+// the current agent is at the configured maximum depth.
+func subagentDepthNotice(depth, maxDepth int) string {
+	if maxDepth < 0 || depth < maxDepth {
+		return ""
+	}
+	return fmt.Sprintf("Delegation depth for `subagent`: current %d, maximum %d, remaining levels 0. "+
+		"Do not call `subagent` at this depth; carry out the work directly.", depth, maxDepth)
 }
 
 func isTeamPolicyReminder(m provider.Message) bool {
@@ -72,7 +120,14 @@ func teamPolicyReminderForHistory(history []provider.Message, want bool) (provid
 	state := want
 	known := false
 	if history[0].Role == "system" {
-		state = strings.Contains(history[0].GetText(), teamPolicy)
+		head := history[0].GetText()
+		state = strings.Contains(head, teamPolicy)
+		// System heads built before the proactive Team workflow existed only
+		// carry teamPolicy; treat them as not yet enabled when Team is wanted so
+		// the session receives the refreshed guidance once.
+		if state && want && !strings.Contains(head, teamProactivePolicy) {
+			state = false
+		}
 		known = true
 	}
 	for _, m := range history {
@@ -116,9 +171,15 @@ type PromptBuilder struct {
 	goalStore   *tools.GoalStore
 	modelName   string
 	teamPolicy  bool
+	identity    string
+	depthNotice string
 }
 
 func (pb *PromptBuilder) SetModelName(name string) { pb.modelName = name }
+
+func (pb *PromptBuilder) SetAgentIdentity(text string) { pb.identity = text }
+
+func (pb *PromptBuilder) SetDepthNotice(text string) { pb.depthNotice = text }
 
 func NewPromptBuilder(config *agent.AgentConfig, workDir string) *PromptBuilder {
 	pb := &PromptBuilder{
@@ -214,8 +275,15 @@ func (pb *PromptBuilder) BuildSystemPromptParts(workDir, extraContext string) []
 		add("插件清单", true, ps)
 	}
 	add("环境信息", true, "\n"+environmentSection()+"\n")
+	if pb.identity != "" {
+		add("智能体身份", true, "\n"+pb.identity+"\n")
+	}
+	if pb.depthNotice != "" {
+		add("委派深度", true, "\n"+pb.depthNotice+"\n")
+	}
 	if pb.teamPolicy {
 		add("团队协作", true, "\n"+teamPolicy+"\n")
+		add("团队主动协作", true, "\n"+teamProactivePolicy+"\n")
 	}
 	if extraContext != "" {
 		add("附加上下文", true, "\n# Additional Context\n\n"+extraContext+"\n")

@@ -32,7 +32,9 @@ export function TasksPanel() {
       const st = c.active ? "执行中" : ({ completed: "已完成", failed: "失败", interrupted: "已中断" }[c.status] || "");
       const tok = fmtTok(c.tokens || 0);
       const dur = fmtTaskDur(c, now);
-      const tip = (c.title || c.session_id) + (st ? "(" + st + ")" : "") + "\n" + c.session_id;
+      const label = c.agent_description || c.title || c.session_id.slice(0, 8);
+      const kind = c.agent_name || c.agent_role || "build";
+      const tip = (c.agent_name ? c.agent_name + " · " : "") + label + (st ? "(" + st + ")" : "") + "\n" + c.session_id;
       return html`<div class="task-item" data-id=${c.session_id} title=${tip} key=${c.session_id}
         onClick=${(e) => {
           if (e.target.classList.contains("task-stop")) return;
@@ -41,8 +43,8 @@ export function TasksPanel() {
         }}>
         <span class=${"s " + dot}></span>
         <span class="a-main">
-          <span class="a-title">${c.title || c.session_id.slice(0, 8)}</span>
-          <span class="a-kind">${c.agent_role || "build"}</span>
+          <span class="a-title">${label}</span>
+          <span class="a-kind">${kind}</span>
         </span>
         <span class="a-meta"><span>${tok || "—"}</span><span>${dur || st || "—"}</span></span>
         ${c.active ? html`<button class="task-stop" onClick=${(e) => { e.stopPropagation(); stopTask(c.session_id); }}>停止</button>` : null}

@@ -18,7 +18,7 @@ import (
 	"github.com/user/mini_code/util"
 )
 
-const maxConcurrentBg = 4
+const maxConcurrentBg = 8
 
 // defaultMaxSubagentDepth mirrors deepseek-harness tool-subagent's default
 // recursion cap: root (depth 0) may delegate to depth 1, and those children
@@ -387,7 +387,13 @@ func (s *SubagentService) prepare(parentID string, spec tools.AgentSpec, name st
 	if err != nil || parent == nil {
 		return nil, fmt.Errorf("parent session not found: %s", parentID)
 	}
-	title := spec.Goal
+	title := strings.TrimSpace(spec.Description)
+	if title == "" {
+		title = strings.TrimSpace(spec.Goal)
+	}
+	if title == "" {
+		title = name
+	}
 	if r := []rune(title); len(r) > 50 {
 		title = string(r[:50]) + "…"
 	}
@@ -930,14 +936,27 @@ func (s *SubagentService) Cancel(id string) bool {
 	return true
 }
 
+// CancelAll stops every live descendant of parentID, not only its direct
+// children, so stopping a lead also stops teammates started by teammates.
 func (s *SubagentService) CancelAll(parentID string) int {
-	s.mu.RLock()
-	ids := append([]string{}, s.byParent[parentID]...)
-	s.mu.RUnlock()
+	seen := map[string]bool{parentID: true}
+	queue := []string{parentID}
 	n := 0
-	for _, id := range ids {
-		if s.Cancel(id) {
-			n++
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		s.mu.RLock()
+		ids := append([]string{}, s.byParent[cur]...)
+		s.mu.RUnlock()
+		for _, id := range ids {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			queue = append(queue, id)
+			if s.Cancel(id) {
+				n++
+			}
 		}
 	}
 	return n

@@ -177,6 +177,42 @@ func TestToolCallSignatureIgnoresVolatileOmniFields(t *testing.T) {
 	}
 }
 
+func TestNoNudgeOnRepeatedWaitAgent(t *testing.T) {
+	reg := tools.NewToolRegistry()
+	reg.Register(&fakeTool{name: "wait_agent", result: `{"timedOut":true}`})
+
+	var requests int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt64(&requests, 1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n <= 4 {
+			writeSSEChunk(w, sseToolCallChunk("wait_agent", `{\"timeout_ms\":10000}`, "tool_calls"))
+		} else {
+			writeSSEChunk(w, sseTextChunk("done", "stop"))
+		}
+		w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	loop, client := newTestLoop(t, srv.URL)
+	defer client.Close()
+	loop.tools = reg
+
+	res, err := loop.Run(context.Background(), "system prompt", "wait for children", nil)
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success, got error: %q", res.Error)
+	}
+	if got := countNudges(res.Messages, nudgeFirstPhrase); got != 0 {
+		t.Fatalf("repeated wait_agent must not trigger a repeat nudge, got %d: %v", got, res.Messages)
+	}
+	if got := countNudges(res.Messages, "alternating between"); got != 0 {
+		t.Fatalf("waiting must not trigger an alternating nudge, got %d", got)
+	}
+}
+
 type fakeTool struct {
 	name   string
 	result string

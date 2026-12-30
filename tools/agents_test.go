@@ -108,14 +108,14 @@ func TestAgentToolForegroundAndBackground(t *testing.T) {
 	res, _ := tool.Execute(context.Background(), map[string]interface{}{
 		"prompt": "review the diff", "description": "代码审查",
 	})
-	if !strings.Contains(res.Text, `"reviewer"`) || !strings.Contains(res.Text, "started") {
+	if !strings.Contains(res.Text, `started subagent reviewer`) {
 		t.Fatalf("async result = %q, want a started notice naming the agent", res.Text)
 	}
 	if strings.Contains(res.Text, "all good") {
 		t.Fatalf("the async answer must not carry the result: %q", res.Text)
 	}
-	if !strings.Contains(res.Text, "send_message") || !strings.Contains(res.Text, "wait_agent") {
-		t.Fatalf("result does not say how to reach the agent: %q", res.Text)
+	if len(res.Text) > 120 {
+		t.Fatalf("started result should stay short; got %d chars: %q", len(res.Text), res.Text)
 	}
 	if !d.lastSpec.Background {
 		t.Fatalf("subagent must dispatch asynchronously: %+v", d.lastSpec)
@@ -132,7 +132,7 @@ func TestAgentToolForegroundAndBackground(t *testing.T) {
 		"prompt": "watch the build", "description": "build watch", "run_in_background": true,
 		"model": "qwen-small",
 	})
-	if !strings.Contains(res.Text, `Sub-agent "reviewer" started`) {
+	if !strings.Contains(res.Text, `started subagent reviewer`) {
 		t.Fatalf("background result = %q, want a started notice", res.Text)
 	}
 	if !d.lastSpec.Background || d.lastSpec.Model != "qwen-small" {

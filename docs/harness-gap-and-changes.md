@@ -187,3 +187,54 @@
 - UI：`node --import ./test/helpers/register.mjs --test test/team.test.mjs` 10/10 PASS；`test/render.test.mjs` 39/39 PASS。
 - 全量：Go 全部包 `ok`（`channels` 10.1s、`config` 0.8s、`plugin` 11.7s、`provider` 1.3s、`session` 111.2s、`tools` 116.5s、`util` 0.5s、`web` 122.8s；`agent`/`approval`/`job` 无测试文件）；UI `npm test` 127 条 126 pass / 1 fail，唯一失败是已知的 `vendor.test.mjs` CRLF 字节差（与基线一致）。
 - `go vet -mod=vendor ./agent ./approval ./channels ./config ./job ./plugin ./provider ./session ./tools ./util ./web .` 与 `go build -mod=vendor -tags desktop_default -ldflags="-H windowsgui -s -w" -o build\windows\mini_code.exe .` 均通过；新 exe 内已确认包含 `interrupt_agent`、`EnableAgentControlTools`、`canDelegate` 与「新会话将开启团队模式」等新代码/新 UI 文案。
+
+## 9. 多智能体协作「更主动、更好用」（与 ds-harness 逐项比对后的补充）
+
+### 9.1 与 deepseek-harness 的差异定位
+
+- harness 的 Team 模式默认关闭（`packages/team/agent-team` 的 `defaultEnabled: false`），开启后注入 `teamPolicy`（本仓库已逐字对齐），并依赖模型自行用 `subagent` + `team_task_*` 协作；harness 没有“先建任务板再并行委派”的主动流程提示，也没有在输入区放团队开关（入口在模型/思考菜单里）。
+- MiniCode 改动前的问题：
+  1. 团队开关只藏在右侧「环境」面板的「共享任务」行里，新会话/主会话输入区看不到，不好用；
+  2. Team 模式提示只有 harness 的 `teamPolicy`，模型经常直接自己串行改完所有文件，不主动 `team_task_create` + `subagent`；
+  3. 子代理没有身份说明（在名字、父代理、root 是谁），也没有深度上限提示；列表/任务板里只显示子会话标题和通用 `work` 角色，看不出 teammate 名称和职责；
+  4. `wait_agent` 连续阻塞等待会被通用重复调用检测误判为卡死循环并注入 nudge；后台子代理启动回执过长，挤占上下文；
+  5. 默认 maxDepth=1 时，取消/中断只停直接子代理，嵌套孙代理任务/外部任务不会一并取消。
+
+### 9.2 改动
+
+- **显眼的团队开关**：`web/ui/js/components/Composer.js` 在输入区模式菜单右侧新增 `团队协作 开/关` chip（`#btn-team-mode`，`aria-pressed`），主会话与新会话草稿均可直接切换；子会话（`parentId`）与 `super` 会话隐藏，沿用 `setTeamEnabled`（新会话走草稿并在首条消息携带 `team: true`，已有会话走 `POST /api/sessions/{id}/team`）。`web/ui/css/layers.css` 增加 `.chip-btn.team-chip` / `.on` 样式。
+- **主动团队工作流**：`session/prompt.go` 新增 `teamProactivePolicy`，Team 模式下紧跟 harness 逐字 `teamPolicy` 注入（system head 拆成「团队协作」+「团队主动协作」两个 part；保留 `teamPolicy` part 原文以兼容既有测试）：
+  - 多模块/多文件/多个无关 bug/并行调研时，Lead 先用 `team_task_create` 拆分任务（subject/description/write scopes/dependencies），再在同一条 assistant message 中用 `subagent` 按任务并行启动 teammate，给出唯一名字、短描述、任务 id、写范围和回报要求；
+  - teammate 读取 revision → claim → 完成 → complete；Lead 负责集成、审查与最终验证；
+  - 真正单文件单步任务允许直接做。
+  - `teamPolicyReminder(true)` 一并携带主动策略；`teamPolicyReminderForHistory` 对旧构建只含 `teamPolicy` 的 system head 在 Team 启用时视作未启用并补发一次新 reminder（旧会话也能获得主动流程），disabled 分支保持原行为。
+- **子代理身份与深度提示**：`agentIdentityText`（`session/prompt.go`）按 harness `subagent:identity` 生成 root/child 身份说明（root 为 `lead`；child 说明由谁委派、自己的名字、root 是 `lead`、`send_message`/`list_agents` 用法，非 Team 下提示完成时 closing message 会作为自包含结果回传并可及时发消息）；`subagentDepthNotice` 在达到 maxDepth 时提示不要继续调用 `subagent`。`preparePromptTools` 为 root 和子代理设置，并在 system prompt 中新增「智能体身份」「委派深度」part。
+- **默认模式也引导主动委派**：`agent/prompts/build.txt` 的委派段改为 1-4 步明确流程（拆分独立工作流、同一消息并行启动多个有名字/描述/完整 prompt 的 subagent、不相交写范围、Lead 负责集成审查验证，单文件单步可直接做）；`agent/prompts/worker.txt` 要求遵循深度提示。
+- **并发与取消**：`session/subagent.go` 将 `maxConcurrentBg` 从 4 提到 8（与 harness `maxActiveSubagents` 默认一致）；`CancelAll` 改为 BFS 递归取消所有后代；`channels/channels.go` 的 `CancelTask` 同样递归取消所有后代外部任务（含孙代理）。
+- **等待/死循环检测**：`session/loop.go` 新增 `allWaitAgentCalls`，当一批工具调用全是 `wait_agent` 时清零重复/交替计数并直接返回，合法连续阻塞等待不再触发重复 nudge。
+- **启动回执瘦身**：`tools/agents.go` 后台启动返回收敛为 `started subagent <name> (role <role>, session <id>)`，与 harness `started subagent ${name}` 风格一致，避免长说明挤占上下文。
+- **名称/描述透出**：`session/store.go` 的 `ListChildren` SQL 通过 `json_extract(metadata, '$.agent_name'/'$.agent_description')` 读取；`web/web.go` 的 `SessionSummary` 新增 `agent_name`/`agent_description`（`summarize` 与 `summarizeSummary` 均填充）；`session/subagent.go` 子会话标题优先取 `spec.Description`（再退 Goal、name，截 50 runes）；`web/ui/js/components/panels/TasksPanel.js` 用 `agent_description` 作标题、`agent_name` 作 kind，tooltip 带 agent_name。
+
+### 9.3 新增/更新测试
+
+- `session/agent_identity_test.go`（新）：身份/深度文案、PromptBuilder 身份与 Team 主动 part、root 与 child 的 `preparePromptTools`（子会话 title=description、identity/depth 存在、无 `subagent` 工具）。
+- `session/team_prompt_test.go`：`TestCompactionRebuildsSystemPromptForTeamPolicy` 新增旧 system head 仅含 `teamPolicy`、Team 启用时补发新 reminder 的用例。
+- `session/loop_repeat_test.go`：`TestNoNudgeOnRepeatedWaitAgent`（连续 4 次 `wait_agent` 不触发 repeat/alternate nudge）。
+- `tools/agents_test.go`：后台启动回执收敛断言（`started subagent reviewer`、<=120 字、不含子结果）。
+- `web/team_api_test.go`：`TestChildrenAPIExposesAgentIdentity`（children API 与 `/api/sessions/{id}` 返回 `agent_name`/`agent_description`）。
+- `web/ui/test/team.test.mjs`：输入区团队开关（新会话草稿切换、子会话与 super 隐藏）。
+
+### 9.4 实机验证（隔离 7501，默认模型 DeepSeek-V4.1-Flash）
+
+- 隔离环境：`MINICODE_HOME` 指向临时目录，`web -p 7501`，工作区含 3 个有缺陷模块与 7 个 unittest（基线 4 fail）；7500 实例未触碰。
+- **Team 模式自然 prompt**（`team: true`，不额外提示“用多智能体”）：Lead 先并行 `team_task_create` 3 个任务（各自 writeScopes 为 `modules/auth.py`/`billing.py`/`report.py`），随后同一条消息启动 `auth-dev`/`billing-dev`/`report-dev` 三个子代理；三者各自 claim→修复→complete，Lead 连续 3 次 `wait_agent` 未被 nudge，最后读文件复核并跑通 7/7 测试；children API 返回 `agent_name` 与 `agent_description`，任务板 3 个任务全部 completed。
+- **非 Team 默认模式回归**：同一 prompt 下模型仍可正常串行修复并跑通 7/7，`children=[]`、`team.enabled=false`，无回归；这符合 harness 默认关闭 Team 的设计，同时输入区现在可一键开启团队协作。
+- **测量**：Team 流程从发送到全部子代理收敛并完成验证约 30–40 s（3 个 teammate 并行），任务板、子代理列表和最终验证链路全部打通。
+
+### 9.5 测试结果
+
+- 定向：`go test -mod=vendor -count=1 -run "TestAgentIdentity|TestPromptBuilderIdentity|TestContextPlanIdentity|TestNoNudgeOnRepeatedWaitAgent|TestTeamPolicy|TestCompactionRebuildsSystemPromptForTeamPolicy|TestTeam" ./session` → OK；`./tools`、`./web` 新增用例通过。
+- 全量：`ok`（channels/config/plugin/provider/session/super/tools/util/web）；其中 `session` 全量复跑通过（一次并行全量时 `TestTitleRequestTurnsThinkingOff` 偶发超时，单独复跑 `ok`）。
+- UI：`npm test` 128 tests / 127 pass / 1 fail，唯一失败仍是已知 `vendor.test.mjs` CRLF 字节差（与基线一致）；`test/team.test.mjs` 11/11 pass。
+- `go vet` 与 `go build -mod=vendor -tags desktop_default -ldflags="-H windowsgui -s -w" -o build\windows\mini_code.exe .` 通过。
+- 验证结束后已停止 7501 实例并删除临时测试目录。

@@ -298,6 +298,8 @@ type SessionSummary struct {
 	Active          bool   `json:"active"`
 	ChildrenActive  bool   `json:"children_active"`
 	AgentRole       string `json:"agent_role"`
+	AgentName       string `json:"agent_name,omitempty"`
+	AgentDesc       string `json:"agent_description,omitempty"`
 	Mode            string `json:"mode"`
 	WorkDir         string `json:"work_dir"`
 	ChannelKey      string `json:"channel_key,omitempty"`
@@ -321,6 +323,8 @@ func (s *server) summarize(r *session.SessionRecord) SessionSummary {
 		Status:          r.Status,
 		Active:          s.be.Hub().ActiveTask(r.SessionID),
 		AgentRole:       r.AgentRole,
+		AgentName:       metadataText(r.Metadata, "agent_name"),
+		AgentDesc:       metadataText(r.Metadata, "agent_description"),
 		Mode:            s.be.Mgr().ModeOf(r.SessionID),
 		Model:           r.ModelKey,
 		WorkDir:         r.WorkDir,
@@ -359,6 +363,8 @@ func (s *server) summarizeSummary(r session.SessionSummary) SessionSummary {
 		Status:       r.Status,
 		Active:       s.be.Hub().ActiveTask(r.SessionID),
 		AgentRole:    r.AgentRole,
+		AgentName:    r.AgentName,
+		AgentDesc:    r.AgentDesc,
 		Mode:         session.NormalizeMode(r.Mode),
 		Model:        r.ModelKey,
 		WorkDir:      r.WorkDir,
@@ -689,6 +695,14 @@ func reasoningOf(r *session.SessionRecord) (thinking, effort string) {
 	thinking, _ = r.Metadata["thinking"].(string)
 	effort, _ = r.Metadata["reasoning_effort"].(string)
 	return thinking, effort
+}
+
+func metadataText(md map[string]interface{}, key string) string {
+	if md == nil {
+		return ""
+	}
+	v, _ := md[key].(string)
+	return v
 }
 
 func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {

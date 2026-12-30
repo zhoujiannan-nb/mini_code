@@ -469,13 +469,26 @@ func (s *Session) preparePromptTools() (*agent.AgentConfig, *PromptBuilder, *too
 	} else if cfg.Mode == "primary" && s.manager != nil && isRootSession {
 		pb.goalStore = s.GoalState()
 		pb.EnableAgentTools(s.manager, s.ID())
+		if s.manager.Subagents() != nil {
+			pb.SetAgentIdentity(agentIdentityText(true, "", tools.RootAgentName, s.manager.Teams().TeamEnabled(s.ID())))
+		}
 	} else if s.manager != nil && !isSuper && s.manager.Subagents() != nil {
 		// Sub-agents participate in the same collaboration tree: they can list,
 		// message and interrupt peers, and may delegate further only when the
 		// configured depth cap allows it.
+		svc := s.manager.Subagents()
 		pb.EnableAgentControlTools(s.manager, s.ID())
-		if s.manager.Subagents().canDelegate(s.ID()) {
+		if svc.canDelegate(s.ID()) {
 			pb.EnableDelegationTools(s.manager, s.ID())
+		}
+		teamOn := s.manager.Teams().TeamEnabled(s.ID())
+		if isRootSession {
+			pb.SetAgentIdentity(agentIdentityText(true, "", tools.RootAgentName, teamOn))
+		} else {
+			parent, _ := svc.parentAndName(s.ID())
+			self := svc.agentPath(s.ID())
+			pb.SetAgentIdentity(agentIdentityText(false, svc.nameOf(parent), self, teamOn))
+			pb.SetDepthNotice(subagentDepthNotice(svc.agentDepth(s.ID()), subagentMaxDepth()))
 		}
 	}
 	if s.manager != nil {

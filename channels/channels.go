@@ -36,11 +36,11 @@ func ensureWorkspaceDir(wd string) {
 }
 
 const (
-	KindUser      = "user"
-	KindAssistant = "assistant"
-	KindToolStart = "tool_start"
-	KindToolEnd   = "tool_end"
-	KindToolOutput = "tool_output"
+	KindUser             = "user"
+	KindAssistant        = "assistant"
+	KindToolStart        = "tool_start"
+	KindToolEnd          = "tool_end"
+	KindToolOutput       = "tool_output"
 	KindToolArgs         = "tool_args"
 	KindContextUsage     = "context_usage"
 	KindUsage            = "usage"
@@ -65,37 +65,37 @@ const (
 )
 
 type Message struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"`
-	Channel    string `json:"channel"`
-	TaskID     string `json:"task_id,omitempty"`
-	Status     string `json:"status,omitempty"`
-	SessionID  string `json:"session_id,omitempty"`
-	SessionKey string `json:"session_key,omitempty"`
-	Mode       string `json:"mode,omitempty"`
-	Model      string `json:"model,omitempty"`
-	Thinking        string   `json:"thinking,omitempty"`
-	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
-	WorkerID string `json:"worker_id,omitempty"`
+	ID              string `json:"id"`
+	Kind            string `json:"kind"`
+	Channel         string `json:"channel"`
+	TaskID          string `json:"task_id,omitempty"`
+	Status          string `json:"status,omitempty"`
+	SessionID       string `json:"session_id,omitempty"`
+	SessionKey      string `json:"session_key,omitempty"`
+	Mode            string `json:"mode,omitempty"`
+	Model           string `json:"model,omitempty"`
+	Thinking        string `json:"thinking,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	WorkerID        string `json:"worker_id,omitempty"`
 	// Team asks a newly created session to start with Agent Teams enabled.
 	// It is set by the web UI when the user turns Team mode on before the
 	// first message of a new session; existing sessions toggle it via the
 	// Team API instead.
-	Team    bool   `json:"team,omitempty"`
-	Content string `json:"content"`
-	Compact         bool     `json:"compact,omitempty"`
-	Images          []string `json:"images,omitempty"`
-	Reasoning       string   `json:"reasoning,omitempty"`
-	ToolName        string   `json:"tool_name,omitempty"`
-	ToolArgs        string   `json:"tool_args,omitempty"`
-	ToolResult      string   `json:"tool_result,omitempty"`
-	Tokens          int      `json:"tokens,omitempty"`
-	PromptTokens     int `json:"prompt_tokens,omitempty"`
-	CachedTokens     int `json:"cached_tokens,omitempty"`
-	CompletionTokens int `json:"completion_tokens,omitempty"`
-	CacheReported bool `json:"cache_reported,omitempty"`
-	Speed     float64   `json:"speed,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	Team             bool      `json:"team,omitempty"`
+	Content          string    `json:"content"`
+	Compact          bool      `json:"compact,omitempty"`
+	Images           []string  `json:"images,omitempty"`
+	Reasoning        string    `json:"reasoning,omitempty"`
+	ToolName         string    `json:"tool_name,omitempty"`
+	ToolArgs         string    `json:"tool_args,omitempty"`
+	ToolResult       string    `json:"tool_result,omitempty"`
+	Tokens           int       `json:"tokens,omitempty"`
+	PromptTokens     int       `json:"prompt_tokens,omitempty"`
+	CachedTokens     int       `json:"cached_tokens,omitempty"`
+	CompletionTokens int       `json:"completion_tokens,omitempty"`
+	CacheReported    bool      `json:"cache_reported,omitempty"`
+	Speed            float64   `json:"speed,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 func (m *Message) ensureID() {
@@ -389,23 +389,32 @@ func (h *Hub) ActiveTask(sessionID string) bool {
 }
 
 func (h *Hub) CancelTask(sessionID string) bool {
-	h.taskMu.Lock()
-	cancel, ok := h.tasks[sessionID]
-	h.taskMu.Unlock()
-	if ok {
-		slog.Info("cancelling task", "session", sessionID)
-		cancel()
-	}
-	for _, childID := range h.mgr.ListChildrenIDs(sessionID) {
+	rootCanceled := false
+	seen := map[string]bool{sessionID: true}
+	queue := []string{sessionID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
 		h.taskMu.Lock()
-		childCancel, childOk := h.tasks[childID]
+		cancel, ok := h.tasks[cur]
 		h.taskMu.Unlock()
-		if childOk {
-			slog.Info("cancelling child task (parent canceled)", "session", childID, "parent", sessionID)
-			childCancel()
+		if ok {
+			if cur == sessionID {
+				rootCanceled = true
+				slog.Info("cancelling task", "session", cur)
+			} else {
+				slog.Info("cancelling descendant task (ancestor canceled)", "session", cur, "ancestor", sessionID)
+			}
+			cancel()
+		}
+		for _, childID := range h.mgr.ListChildrenIDs(cur) {
+			if !seen[childID] {
+				seen[childID] = true
+				queue = append(queue, childID)
+			}
 		}
 	}
-	return ok
+	return rootCanceled
 }
 
 func (h *Hub) RegisterExternalTask(sessionID string, cancel context.CancelFunc) {
@@ -657,4 +666,3 @@ func (h *Hub) unregisterTask(sessionID string) {
 	delete(h.tasks, sessionID)
 	h.taskMu.Unlock()
 }
-

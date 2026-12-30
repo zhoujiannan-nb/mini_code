@@ -34,7 +34,7 @@ type SessionRecord struct {
 	Mode       string                 `json:"mode,omitempty"`
 	ModelKey   string                 `json:"model_key,omitempty"`
 	ChannelKey string                 `json:"channel_key,omitempty"`
-	WorkerID string                 `json:"worker_id,omitempty"`
+	WorkerID   string                 `json:"worker_id,omitempty"`
 	Messages   []provider.Message     `json:"messages"`
 	Metadata   map[string]interface{} `json:"metadata"`
 	CreatedAt  string                 `json:"created_at"`
@@ -58,9 +58,9 @@ func NewSessionRecord(title, agentRole, workDir, parentID string) *SessionRecord
 }
 
 type SessionStore struct {
-	db *util.Database
-	evLocks [64]sync.Mutex
-	spillDir string
+	db          *util.Database
+	evLocks     [64]sync.Mutex
+	spillDir    string
 	janitorStop chan struct{}
 	janitorOnce sync.Once
 }
@@ -278,19 +278,21 @@ func (s *SessionStore) migrateModelKey() {
 }
 
 type SessionSummary struct {
-	SessionID    string
-	ParentID     string
-	Title        string
-	AgentRole    string
-	WorkDir      string
-	Status       string
-	Mode         string
-	ModelKey     string
-	ChannelKey   string
-	WorkerID     string
-	CreatedAt    string
-	UpdatedAt    string
-	MessageCount int
+	SessionID       string
+	ParentID        string
+	Title           string
+	AgentRole       string
+	AgentName       string
+	AgentDesc       string
+	WorkDir         string
+	Status          string
+	Mode            string
+	ModelKey        string
+	ChannelKey      string
+	WorkerID        string
+	CreatedAt       string
+	UpdatedAt       string
+	MessageCount    int
 	TotalPrompt     int
 	TotalCompletion int
 }
@@ -339,11 +341,12 @@ func (s *SessionStore) ListSessionSummaries(limit, offset int) ([]SessionSummary
 	return s.ListBucketSummaries(WorkerAllID, limit, offset)
 }
 
-
 func (s *SessionStore) ListChildren(parentID string) ([]SessionSummary, error) {
 	rows, err := s.db.FetchAll(
 		`SELECT session_id, parent_id, title, agent_role, work_dir, status, mode, model_key, channel_key,
 		        created_at, updated_at,
+		        COALESCE(json_extract(metadata, '$.agent_name'), '') AS agent_name,
+		        COALESCE(json_extract(metadata, '$.agent_description'), '') AS agent_description,
 		        CASE WHEN COALESCE(message_count, 0) > 0 THEN message_count
 	             ELSE (SELECT COUNT(*) FROM session_message WHERE session_message.session_id = sessions.session_id) END AS message_count,
 		        COALESCE(json_extract(metadata, '$.usage_total.prompt'), 0) AS total_prompt,
@@ -428,16 +431,18 @@ func (s *SessionStore) ChildIDsByParent() (map[string][]string, error) {
 
 func summaryFromRow(row map[string]interface{}) SessionSummary {
 	return SessionSummary{
-		SessionID:    fmt.Sprint(row["session_id"]),
-		ParentID:     fmt.Sprint(row["parent_id"]),
-		Title:        fmt.Sprint(row["title"]),
-		AgentRole:    fmt.Sprint(row["agent_role"]),
-		WorkDir:      fmt.Sprint(row["work_dir"]),
-		Status:       fmt.Sprint(row["status"]),
-		Mode:         fmt.Sprint(row["mode"]),
-		ModelKey:     fmt.Sprint(row["model_key"]),
-		ChannelKey:   fmt.Sprint(row["channel_key"]),
-		WorkerID:     asString(row["worker_id"]),
+		SessionID:       fmt.Sprint(row["session_id"]),
+		ParentID:        fmt.Sprint(row["parent_id"]),
+		Title:           fmt.Sprint(row["title"]),
+		AgentRole:       fmt.Sprint(row["agent_role"]),
+		AgentName:       asString(row["agent_name"]),
+		AgentDesc:       asString(row["agent_description"]),
+		WorkDir:         fmt.Sprint(row["work_dir"]),
+		Status:          fmt.Sprint(row["status"]),
+		Mode:            fmt.Sprint(row["mode"]),
+		ModelKey:        fmt.Sprint(row["model_key"]),
+		ChannelKey:      fmt.Sprint(row["channel_key"]),
+		WorkerID:        asString(row["worker_id"]),
 		CreatedAt:       fmt.Sprint(row["created_at"]),
 		UpdatedAt:       fmt.Sprint(row["updated_at"]),
 		MessageCount:    asInt(row["message_count"]),
@@ -698,9 +703,9 @@ func (s *SessionStore) rowToRecord(row map[string]interface{}) (*SessionRecord, 
 		Status:     fmt.Sprint(row["status"]),
 		Mode:       fmt.Sprint(row["mode"]),
 		ModelKey:   fmt.Sprint(row["model_key"]),
-		ChannelKey:  fmt.Sprint(row["channel_key"]),
-		WorkerID:    asString(row["worker_id"]),
-		CreatedAt:   fmt.Sprint(row["created_at"]),
+		ChannelKey: fmt.Sprint(row["channel_key"]),
+		WorkerID:   asString(row["worker_id"]),
+		CreatedAt:  fmt.Sprint(row["created_at"]),
 		UpdatedAt:  fmt.Sprint(row["updated_at"]),
 	}
 	if metaStr, ok := row["metadata"].(string); ok && metaStr != "" {

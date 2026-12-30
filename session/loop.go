@@ -1008,8 +1008,28 @@ func batchToolNames(calls []provider.ToolCall) string {
 	return strings.Join(names, " + ")
 }
 
+func allWaitAgentCalls(calls []provider.ToolCall) bool {
+	if len(calls) == 0 {
+		return false
+	}
+	for _, tc := range calls {
+		if tc.Function.Name != "wait_agent" {
+			return false
+		}
+	}
+	return true
+}
+
 func (l *AgentLoop) nudgeIfStuck(messages []provider.Message, calls []provider.ToolCall) []provider.Message {
 	if len(calls) == 0 {
+		l.repeatSig = ""
+		l.repeatCount = 0
+		l.altHistory = nil
+		return messages
+	}
+	// wait_agent is a legitimate blocking wait while sub-agents finish; calling
+	// it repeatedly is not a stuck loop and must not trigger a repeat nudge.
+	if allWaitAgentCalls(calls) {
 		l.repeatSig = ""
 		l.repeatCount = 0
 		l.altHistory = nil

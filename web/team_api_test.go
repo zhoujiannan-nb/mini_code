@@ -74,6 +74,49 @@ func TestSendMessageTeamFlagCreatesTeamSession(t *testing.T) {
 	}
 }
 
+func TestChildrenAPIExposesAgentIdentity(t *testing.T) {
+	be := newTestBackend(t)
+	api := httptest.NewServer(NewServer(be))
+	defer api.Close()
+
+	root, err := be.mgr.CreateSessionRecord("children-api", "build", t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("CreateSessionRecord: %v", err)
+	}
+	parentID := root.ID()
+	child, err := be.mgr.CreateSessionRecord("修复 auth 模块", "work", t.TempDir(), &parentID)
+	if err != nil {
+		t.Fatalf("CreateSessionRecord child: %v", err)
+	}
+	child.Record().Metadata["agent_name"] = "auth-dev"
+	child.Record().Metadata["agent_description"] = "修复 auth 模块"
+	if err := be.mgr.GetStore().Update(child.Record()); err != nil {
+		t.Fatalf("update child metadata: %v", err)
+	}
+
+	var children []SessionSummary
+	if err := getJSON(api.URL+"/api/sessions/"+root.ID()+"/children", &children); err != nil {
+		t.Fatalf("GET children: %v", err)
+	}
+	if len(children) != 1 {
+		t.Fatalf("children = %+v, want 1", children)
+	}
+	got := children[0]
+	if got.AgentName != "auth-dev" || got.AgentDesc != "修复 auth 模块" || got.Title != "修复 auth 模块" {
+		t.Fatalf("child summary missing agent fields: %+v", got)
+	}
+
+	var detail struct {
+		Session SessionSummary `json:"session"`
+	}
+	if err := getJSON(api.URL+"/api/sessions/"+child.ID(), &detail); err != nil {
+		t.Fatalf("GET child session: %v", err)
+	}
+	if detail.Session.AgentName != "auth-dev" || detail.Session.AgentDesc != "修复 auth 模块" {
+		t.Fatalf("child detail missing agent fields: %+v", detail.Session)
+	}
+}
+
 func TestTeamAPI(t *testing.T) {
 	be := newTestBackend(t)
 	api := httptest.NewServer(NewServer(be))

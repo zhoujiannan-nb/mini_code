@@ -5,6 +5,7 @@ import { document, window, flush } from "./helpers/dom.mjs";
 import { h, render } from "preact";
 
 import { ChatHead } from "../js/components/Topbar.js";
+import { Composer } from "../js/components/Composer.js";
 import { selectSession, loadTeam, setTeamEnabled, send, adoptNewSession } from "../js/lib/actions.js";
 import { getState, setState, initialState, dispatch } from "../js/lib/store.js";
 import { onEvent } from "../js/lib/sse.js";
@@ -379,4 +380,39 @@ test("team: loadTeam 容忍空响应与失败响应", async () => {
   setState(baseState({ current: null }));
   assert.equal(await loadTeam(), null);
   assert.equal(getState().team.enabled, false);
+});
+
+test("team: 输入区显眼的团队协作开关（新会话草稿切换 / 子会话与 super 隐藏）", async () => {
+  const fetchMock = makeFetch([]);
+  globalThis.fetch = fetchMock;
+  document.body.innerHTML = "";
+  setState(baseState({ current: null, parentId: "", currentRole: "build", team: { enabled: false, tasks: [] } }));
+  const root = mount(Composer);
+  await settle();
+  const chip = root.querySelector("#btn-team-mode");
+  assert.ok(chip, "新会话输入区应有团队协作开关");
+  assert.equal(root.querySelector("#team-chip-state").textContent, "关");
+  assert.equal(chip.getAttribute("aria-pressed"), "false");
+  chip.click();
+  await settle();
+  assert.equal(getState().team.enabled, true, "点击后新会话草稿开启团队协作");
+  assert.equal(root.querySelector("#team-chip-state").textContent, "开");
+  assert.ok(chip.classList.contains("on"));
+  assert.equal(fetchMock.callsTo("/team").length, 0, "新会话没有 session_id 时不请求团队 API");
+  chip.click();
+  await settle();
+  assert.equal(getState().team.enabled, false, "再次点击关闭草稿");
+  assert.equal(root.querySelector("#team-chip-state").textContent, "关");
+
+  render(null, root);
+  setState(baseState({ current: "s2", parentId: "s1", currentRole: "work", team: { enabled: true, tasks: [] } }));
+  const childRoot = mount(Composer);
+  await settle();
+  assert.equal(childRoot.querySelector("#btn-team-mode"), null, "子会话隐藏团队开关");
+
+  render(null, childRoot);
+  setState(baseState({ current: "s3", parentId: "", currentRole: "super", team: { enabled: false, tasks: [] } }));
+  const superRoot = mount(Composer);
+  await settle();
+  assert.equal(superRoot.querySelector("#btn-team-mode"), null, "super 会话隐藏团队开关");
 });

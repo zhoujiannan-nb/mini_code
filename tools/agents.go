@@ -142,14 +142,7 @@ func (t *AgentTool) dispatch(ctx context.Context, params map[string]interface{},
 	}
 
 	if runBg {
-		return NewTextResult(fmt.Sprintf(
-			"Sub-agent %q started (role %s, session %s). It runs independently while you continue working.\n"+
-				"- A settlement message with its result arrives when it finishes; it will wake you if you have stopped.\n"+
-				"- send_message(agent=%q, message=...) reaches it while it runs (delivered at its next turn) or wakes it afterwards.\n"+
-				"- list_agents() shows every agent's state; wait_agent blocks until the next input (a settlement notice, an agent message, user steering) arrives.\n"+
-				"Do NOT sleep in a loop, poll for progress, or duplicate its work; avoid editing the same files it is working on. "+
-				"Either continue with non-overlapping work, or briefly tell the user what you launched and end your turn.",
-			run.Name, role, run.ChildID, run.Name)), nil
+		return NewTextResult(fmt.Sprintf("started subagent %s (role %s, session %s)", run.Name, role, run.ChildID)), nil
 	}
 
 	switch run.Status {

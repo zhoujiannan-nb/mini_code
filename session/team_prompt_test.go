@@ -244,11 +244,12 @@ func TestTeamPolicyRemindersAcrossToggles(t *testing.T) {
 
 func TestCompactionRebuildsSystemPromptForTeamPolicy(t *testing.T) {
 	cases := []struct {
-		name               string
-		teamEnabled        bool
-		oldSystemHasPolicy bool
-		wantPolicy         bool
-		wantReminder       string
+		name                  string
+		teamEnabled           bool
+		oldSystemHasPolicy    bool
+		oldSystemHasProactive bool
+		wantPolicy            bool
+		wantReminder          string
 	}{
 		{
 			name:               "enabled mid-session",
@@ -256,6 +257,14 @@ func TestCompactionRebuildsSystemPromptForTeamPolicy(t *testing.T) {
 			oldSystemHasPolicy: false,
 			wantPolicy:         true,
 			wantReminder:       teamPolicyReminder(true),
+		},
+		{
+			name:                  "legacy enabled head without proactive guidance",
+			teamEnabled:           true,
+			oldSystemHasPolicy:    true,
+			oldSystemHasProactive: false,
+			wantPolicy:            true,
+			wantReminder:          teamPolicyReminder(true),
 		},
 		{
 			name:               "disabled mid-session",
@@ -293,6 +302,9 @@ func TestCompactionRebuildsSystemPromptForTeamPolicy(t *testing.T) {
 			oldSystem := "OLD SYSTEM PROMPT"
 			if tc.oldSystemHasPolicy {
 				oldSystem += "\n\n" + teamPolicy + "\n"
+			}
+			if tc.oldSystemHasProactive {
+				oldSystem += "\n" + teamProactivePolicy + "\n"
 			}
 			s.mu.Lock()
 			s.record.Messages = []provider.Message{

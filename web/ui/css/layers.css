@@ -581,6 +581,10 @@ details.ms-step[open] .ms-tag { opacity: 1; }
   font-family: inherit; cursor: pointer;
 }
 .chip-btn:hover { background: var(--hover); color: var(--text); border-color: var(--border2); }
+.chip-btn.team-chip { gap: 5px; }
+.chip-btn.team-chip.on { background: var(--accent-l); border-color: var(--accent-b); color: var(--accent-t); font-weight: 600; }
+.chip-btn.team-chip #team-chip-state { font-size: 11px; padding: 0 5px; border-radius: 999px; background: var(--ghost-bg); color: var(--ghost-fg); }
+.chip-btn.team-chip.on #team-chip-state { background: var(--accent-b); color: #fff; }
 .model-inline-btn { border: 1px solid transparent; padding: 5px 9px; border-radius: 8px; }
 .model-inline-btn:hover { background: var(--hover); }
 .send-btn {

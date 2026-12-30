@@ -7,7 +7,7 @@ import { ROUTES, api } from "../lib/api.js";
 import {
   send, sendSteer, sendCompact, stop, loadContext, setModeTo,
   pickModel, persistReasoning, thinkScale, thinkIndex, thinkingSupported,
-  reasoningLabel, currentProvider,
+  reasoningLabel, currentProvider, setTeamEnabled,
 } from "../lib/actions.js";
 import { fsTokenAt, fsRecent, fsRemember } from "../lib/files.js";
 import { fileToDataURL, MAX_IMAGES, MAX_IMAGE_BYTES } from "../lib/images.js";
@@ -33,6 +33,10 @@ export function Composer() {
   const seed = useStore((s) => s.composerSeed);
   const mode = useStore((s) => s.mode);
   const compacting = useStore((s) => s.compacting);
+  const parentId = useStore((s) => s.parentId);
+  const currentRole = useStore((s) => s.currentRole);
+  const team = useStore((s) => s.team) || { enabled: false };
+  const showTeam = !parentId && currentRole !== "super";
 
   const [value, setValue] = useState("");
   const [images, setImages] = useState([]);
@@ -376,6 +380,22 @@ export function Composer() {
             </button>
           </div>` : null}
         </span>
+        ${showTeam ? html`<button class=${"chip-btn team-chip" + (team.enabled ? " on" : "")}
+          id="btn-team-mode" aria-pressed=${team.enabled ? "true" : "false"}
+          title=${current
+            ? (team.enabled ? "团队协作已开启：点击关闭（下次代理步骤生效）" : "团队协作已关闭：点击开启，Lead 会拆分任务并并行委派子代理")
+            : (team.enabled ? "新会话将开启团队协作（点击关闭）" : "新会话将开启团队协作（点击开启），首条消息生效")}
+          onClick=${() => setTeamEnabled(!team.enabled)}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="9" cy="8" r="3" />
+            <path d="M3.5 19a5.5 5.5 0 0 1 11 0" />
+            <circle cx="17.5" cy="9" r="2.2" />
+            <path d="M15.5 19a4.5 4.5 0 0 1 5-4.2" />
+          </svg>
+          团队协作
+          <span id="team-chip-state">${team.enabled ? "开" : "关"}</span>
+        </button>` : null}
         <span class="row-flex"></span>
         <div class="model-menu-wrap">
           <button class="model-inline-btn" id="btn-model" title=${modelTitle} onClick=${onModelClick}>
