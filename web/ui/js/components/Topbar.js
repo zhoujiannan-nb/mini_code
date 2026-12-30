@@ -76,7 +76,9 @@ export function ChatHead() {
   const cur = (sessions || []).find((s) => s.session_id === current);
   const parentId = (cur && cur.parent_id) || storedParentId || "";
   const isChild = !!parentId;
-  const showTeam = !!current && !isChild && currentRole !== "super";
+  // New sessions (current == null) can pre-select Team mode too: the draft is
+  // stored in state.team and carried on the first message.
+  const showTeam = !isChild && currentRole !== "super";
   const teamTasks = Array.isArray(team.tasks) ? team.tasks : [];
   const title = current ? (cur ? (cur.title || "会话 " + current.slice(0, 8)) : "会话 " + current.slice(0, 8)) : "新会话";
 

@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/user/mini_code/channels"
 	"github.com/user/mini_code/session"
 	"github.com/user/mini_code/tools"
 )
@@ -24,6 +26,52 @@ func teamTestDecodeBody(t *testing.T, resp *http.Response) map[string]any {
 		t.Fatalf("decode response %q: %v", string(raw), err)
 	}
 	return out
+}
+
+// Sending the first message of a new session with team=true must create the
+// session with Team mode already persisted, so the web UI's new-session toggle
+// works without a separate Team POST.
+func TestSendMessageTeamFlagCreatesTeamSession(t *testing.T) {
+	be := newTestBackend(t)
+	api := httptest.NewServer(NewServer(be))
+	defer api.Close()
+
+	events := be.Hub().Subscribe("team-flag-test")
+	defer be.Hub().Unsubscribe("team-flag-test")
+
+	r, err := http.Post(api.URL+"/api/messages", "application/json",
+		strings.NewReader(`{"content":"hello team","team":true}`))
+	if err != nil {
+		t.Fatalf("POST /api/messages: %v", err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST /api/messages status = %d, want 202", r.StatusCode)
+	}
+
+	var sessionID string
+	deadline := time.After(5 * time.Second)
+	for sessionID == "" {
+		select {
+		case ev := <-events:
+			if ev.Kind == channels.KindStatus && ev.Status == channels.StatusSessionCreated {
+				sessionID = ev.SessionID
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for session_created")
+		}
+	}
+
+	var proj session.TeamProjectionView
+	if err := getJSON(api.URL+"/api/sessions/"+sessionID+"/team", &proj); err != nil {
+		t.Fatalf("GET team: %v", err)
+	}
+	if !proj.Enabled {
+		t.Fatalf("new session team projection = %+v, want enabled", proj)
+	}
+	if !be.Mgr().Teams().TeamEnabled(sessionID) {
+		t.Fatal("Team mode was not persisted for the new session")
+	}
 }
 
 func TestTeamAPI(t *testing.T) {

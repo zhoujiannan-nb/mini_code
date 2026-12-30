@@ -237,6 +237,8 @@ export function adoptNewSession(sid) {
   setState((st) => ({
     ...st,
     current: sid,
+    currentRole: "",
+    parentId: "",
     pendingTask: null,
     rows: st.rows,
     tokens: 0,
@@ -247,6 +249,7 @@ export function adoptNewSession(sid) {
   }));
   saveSession(sid);
   loadChildren();
+  loadTeam();
 }
 
 export async function resyncRunning() {
@@ -405,6 +408,7 @@ export async function send(text, images) {
     body.thinking = st.thinking || "";               
     body.reasoning_effort = st.reasoningEffort || ""; 
     if (state.worker) body.worker_id = state.worker;
+    if (st.team && st.team.enabled) body.team = true;
   }
   try {
     const r = await api(ROUTES.messages, {
@@ -742,7 +746,8 @@ function teamStateOf(r) {
 
 export async function loadTeam() {
   const id = getState().current;
-  if (!id) { setState({ team: { enabled: false, tasks: [], failure: "" } }); return null; }
+  // No session yet: keep the new-session draft toggle as-is.
+  if (!id) return null;
   try {
     const r = await api(ROUTES.team(id));
     if (getState().current !== id) return null;
@@ -759,7 +764,14 @@ export async function loadTeam() {
 
 export async function setTeamEnabled(enabled) {
   const id = getState().current;
-  if (!id) return null;
+  if (!id) {
+    // New session: remember the choice locally; send() carries it on the
+    // first message so the created session starts with Team mode enabled.
+    const team = { enabled: !!enabled, tasks: [], failure: "" };
+    setState({ team });
+    toast(team.enabled ? "新会话将开启团队模式（发送第一条消息时生效）" : "新会话将关闭团队模式", "ok");
+    return team;
+  }
   try {
     const r = await postJSON(ROUTES.team(id), { enabled: !!enabled });
     if (getState().current !== id) return null;

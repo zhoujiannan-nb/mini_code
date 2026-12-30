@@ -12,6 +12,7 @@ const TEAM_DOT = { pending: "idle", in_progress: "running", completed: "complete
 
 export function TeamPanel() {
   const team = useStore((s) => s.team) || { enabled: false, tasks: [] };
+  const current = useStore((s) => s.current);
   const [busy, setBusy] = useState(false);
 
   const tasks = Array.isArray(team.tasks) ? team.tasks : [];
@@ -31,12 +32,16 @@ export function TeamPanel() {
       <span class="team-stat" id="team-stat">${tasks.length} 项 · 进行中 ${active} · 可认领 ${ready} · 完成 ${done}</span>
       <button class="team-refresh" id="team-refresh" title="刷新任务板" onClick=${() => loadTeam()}>刷新</button>
       <button class=${"team-toggle" + (team.enabled ? " on" : "")} id="team-toggle" disabled=${busy}
-        title="开启或关闭团队模式（下次代理步骤生效）"
+        title=${current ? "开启或关闭团队模式（下次代理步骤生效）" : "开启或关闭团队模式（新会话发送第一条消息时生效）"}
         onClick=${toggle}>${team.enabled ? "已开启" : "已关闭"}</button>
     </div>
     ${team.failure ? html`<div class="team-failure" id="team-failure">任务板状态异常：${team.failure}</div>` : null}
-    ${!team.enabled ? html`<div class="empty-hint team-empty" id="team-disabled-hint">团队模式未开启 — 开启后 Lead 与子代理共享任务板（下次代理步骤生效）</div>` : null}
-    ${team.enabled && !tasks.length ? html`<div class="empty-hint team-empty" id="team-empty">暂无共享任务</div>` : null}
+    ${!team.enabled ? html`<div class="empty-hint team-empty" id="team-disabled-hint">${current
+      ? "团队模式未开启 — 开启后 Lead 与子代理共享任务板（下次代理步骤生效）"
+      : "团队模式未开启 — 开启后新会话的 Lead 与子代理共享任务板（发送第一条消息时生效）"}</div>` : null}
+    ${team.enabled && !tasks.length ? html`<div class="empty-hint team-empty" id="team-empty">${current
+      ? "暂无共享任务"
+      : "团队模式已开启 — 发送第一条消息后生效"}</div>` : null}
     ${tasks.map((t) => html`<div class=${"team-task st-" + (t.status || "pending")} key=${t.id} data-id=${t.id}>
       <div class="team-task-head">
         <span class=${"s " + (TEAM_DOT[t.status] || "idle")}></span>

@@ -158,3 +158,32 @@
 - 真实 Win32 UIA 冒烟：`SMOKE OK`（Button invoke 触发 `WM_COMMAND`；Edit set_value 后 `WM_GETTEXT` 与 `ValuePattern.Value` 均为 `hello UIA`；关闭窗口后 `WINDOW_GONE`）。
 - 临时脚本目录 `_work_*_cu_smoke` 已在结束前删除。
 - 多智能体协作端到端复测：`go test -mod=vendor -count=1 ./session -run 'TestSubagentCollaborationEndToEnd|TestSubagentNestedDelegationToolsEndToEnd|TestSubagentCrossBranchAndLeadMessagingEndToEnd|TestSubagentInterruptToolEndToEnd' -v` → 4/4 PASS；并复跑 `./session/...` 全量（见提交前测试输出），其余受影响包 `./tools/... ./channels/... ./provider/... ./config/... ./plugin/... ./util/...` 全绿。
+
+## 8. 补充修复（新会话开启团队模式 + 桌面构建更新）
+
+### 8.1 现象与根因
+
+- 用户在「新建会话」界面无法开启多智能体协作（团队模式）：`web/ui/js/components/Topbar.js` 的 `showTeam` 要求 `!!current`，而新会话在发送第一条消息前没有会话 ID，环境面板里只有「子智能体 / 后台任务」两行，「共享任务」行（团队模式开关）不渲染；同时团队模式只能通过 `POST /api/sessions/{id}/team` 写到已存在的会话。
+- 已安装/运行的桌面程序（`D:\mini-code-work\mini_code.exe`，由 `更新重启.bat` 从 `build\windows\mini_code.exe` 复制）构建于 2026-12-29 15:13，早于 `2959d80`（19:13）和 `ed5c115`（19:42）：旧二进制里的子代理拿不到任何协作工具、也没有整树寻址/跨分支通信/`interrupt_agent`/深度上限修复，因此「多智能体协作没法用」。
+
+### 8.2 修复
+
+- 前端 `Topbar.js`：`showTeam` 不再要求存在 `current`，新会话（根会话、非 super）同样显示「共享任务」行。
+- 前端 `actions.js`：`setTeamEnabled` 在无当前会话时把开关写入 `state.team.enabled` 作为新会话草稿（不调用 `/team` API）；`send()` 在创建新会话的首条消息里携带 `team: true`；`adoptNewSession` 清空 `parentId/currentRole` 并调用 `loadTeam()` 读取服务端投影；`loadTeam` 在无当前会话时不再清空草稿。
+- 前端 `TeamPanel.js`：新会话草稿态显示「团队模式已开启 — 发送第一条消息后生效」/「发送第一条消息时生效」提示。
+- 后端 `web/web.go`：`SendMessageRequest` 新增 `team` 字段，仅对无 `session_id` 的新会话透传 `Message.Team`。
+- 后端 `channels/channels.go`：`Message.Team`；`resolveSession` 在创建会话后、发出 `session_created` 事件之前调用 `mgr.Teams().TeamSetEnabled(created.ID(), true)`，保证第一条 `Prompt` 就带上 `team_task_*` 工具与团队策略。
+- 重新构建 `build\windows\mini_code.exe`（含 `2959d80` + `ed5c115` + 本次修复）；运行中的 7500 桌面实例未重启，需运行 `更新重启.bat`（或关闭后重新打开）才会切换到新构建。
+
+### 8.3 新增测试
+
+- `channels/hub_test.go` `TestHubNewSessionTeamFlag`：`Message.Team=true` 的新会话在第一条模型请求里即包含 `team_task_create` 与 `Agent Teams is available in this session.` 策略，Team 模式已持久化；不带标记的新会话保持关闭且不泄露团队工具。
+- `web/team_api_test.go` `TestSendMessageTeamFlagCreatesTeamSession`：`POST /api/messages {"content":..., "team":true}` 创建的新会话 `GET /api/sessions/{id}/team` 返回 `enabled: true`。
+- `web/ui/test/team.test.mjs`：新会话环境面板可见「共享任务」行并可切换团队模式草稿、首条消息 body 携带 `team: true`、关闭草稿后不再携带；`adoptNewSession` 读取服务端团队投影并清空父子状态。
+
+### 8.4 验证记录
+
+- 新增定向测试：`go test -mod=vendor -count=1 ./channels -run TestHubNewSessionTeamFlag -v`、`./web -run 'TestSendMessageTeamFlagCreatesTeamSession|TestTeamAPI' -v` 全部 PASS。
+- UI：`node --import ./test/helpers/register.mjs --test test/team.test.mjs` 10/10 PASS；`test/render.test.mjs` 39/39 PASS。
+- 全量：Go 全部包 `ok`（`channels` 10.1s、`config` 0.8s、`plugin` 11.7s、`provider` 1.3s、`session` 111.2s、`tools` 116.5s、`util` 0.5s、`web` 122.8s；`agent`/`approval`/`job` 无测试文件）；UI `npm test` 127 条 126 pass / 1 fail，唯一失败是已知的 `vendor.test.mjs` CRLF 字节差（与基线一致）。
+- `go vet -mod=vendor ./agent ./approval ./channels ./config ./job ./plugin ./provider ./session ./tools ./util ./web .` 与 `go build -mod=vendor -tags desktop_default -ldflags="-H windowsgui -s -w" -o build\windows\mini_code.exe .` 均通过；新 exe 内已确认包含 `interrupt_agent`、`EnableAgentControlTools`、`canDelegate` 与「新会话将开启团队模式」等新代码/新 UI 文案。

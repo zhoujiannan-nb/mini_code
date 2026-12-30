@@ -972,6 +972,7 @@ type SendMessageRequest struct {
 	Thinking        string   `json:"thinking,omitempty"`
 	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
 	WorkerID        string   `json:"worker_id,omitempty"`
+	Team            bool     `json:"team,omitempty"`
 }
 
 const (
@@ -1023,6 +1024,9 @@ func (s *server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	msg.Thinking = strings.TrimSpace(req.Thinking)
 	msg.ReasoningEffort = strings.TrimSpace(req.ReasoningEffort)
 	msg.WorkerID = strings.TrimSpace(req.WorkerID)
+	// Team only applies to a new session (no session_id); existing sessions
+	// toggle Team mode through POST /api/sessions/{id}/team.
+	msg.Team = req.Team && req.SessionID == ""
 	if req.SessionID != "" && len(req.Images) == 0 && s.be.Hub().ActiveTask(req.SessionID) {
 		if sess, err := s.be.Mgr().Get(req.SessionID); err == nil {
 			sess.QueueUserMessage(req.Content)

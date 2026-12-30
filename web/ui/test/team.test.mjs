@@ -5,7 +5,7 @@ import { document, window, flush } from "./helpers/dom.mjs";
 import { h, render } from "preact";
 
 import { ChatHead } from "../js/components/Topbar.js";
-import { selectSession, loadTeam, setTeamEnabled } from "../js/lib/actions.js";
+import { selectSession, loadTeam, setTeamEnabled, send, adoptNewSession } from "../js/lib/actions.js";
 import { getState, setState, initialState, dispatch } from "../js/lib/store.js";
 import { onEvent } from "../js/lib/sse.js";
 
@@ -285,6 +285,81 @@ test("team: team_task_* 工具结束后刷新任务板，其它工具不刷新",
   onEvent({ kind: "tool_end", session_id: "s2", tool_name: "team_task_create", tool_result: "{}" });
   await settle();
   assert.equal(fetchMock.callsTo("/team").length, 2);
+});
+
+test("team: 新会话也能在环境面板开启团队模式，并在首条消息携带 team 标记", async () => {
+  document.body.innerHTML = "";
+  const fetchMock = makeFetch([
+    [/^\/api\/messages$/, () => jsonResponse({ task_id: "t1" }, 202, "Accepted")],
+  ]);
+  globalThis.fetch = fetchMock;
+  setState(baseState({
+    sessions: [], current: null, currentRole: "", parentId: "",
+    envOpen: false, envSection: "", team: { enabled: false, tasks: [] },
+    mode: "full", model: "m1",
+  }));
+  mount(ChatHead);
+  await settle();
+
+  document.querySelector("#btn-env").click();
+  await settle();
+  const sec = document.querySelector("#env-sec-team");
+  assert.ok(sec, "新会话也有「共享任务」行");
+  sec.click();
+  await settle();
+  const toggle = document.querySelector("#team-toggle");
+  assert.ok(toggle, "新会话显示团队模式开关");
+  assert.equal(toggle.textContent, "已关闭");
+  assert.equal(fetchMock.callsTo("/api/sessions/").length, 0, "新会话不会请求团队 API");
+
+  toggle.click();
+  await settle();
+  assert.equal(getState().team.enabled, true, "新会话本地草稿切换为开启");
+  assert.equal(document.querySelector("#team-toggle").textContent, "已开启");
+  assert.equal(fetchMock.callsTo("/team").length, 0, "没有会话时不调用团队 API");
+  assert.ok(document.querySelector("#team-empty"), "提示发送第一条消息后生效");
+
+  const ok = await send("你好");
+  assert.equal(ok, true);
+  const posts = fetchMock.callsTo("/api/messages");
+  assert.equal(posts.length, 1);
+  const body = JSON.parse(posts[0].opts.body);
+  assert.equal(body.team, true, "新会话首条消息携带 team 标记");
+  assert.equal(body.session_id, undefined);
+
+  // 关闭草稿后首条消息不再带 team 标记。
+  setState(baseState({
+    sessions: [], current: null, currentRole: "", parentId: "",
+    envOpen: false, envSection: "", team: { enabled: true, tasks: [] },
+    mode: "full", model: "m1", sending: false, running: false, pending: null,
+  }));
+  const off = await setTeamEnabled(false);
+  assert.equal(off.enabled, false);
+  await send("普通会话");
+  const posts2 = fetchMock.callsTo("/api/messages");
+  assert.equal(posts2.length, 2);
+  assert.equal(JSON.parse(posts2[1].opts.body).team, undefined, "关闭草稿后不带 team 标记");
+});
+
+test("team: 新会话团队草稿在会话创建后落到服务端投影", async () => {
+  const fetchMock = makeFetch([
+    [/^\/api\/sessions\/s9\/children$/, () => jsonResponse([])],
+    [/^\/api\/sessions\/s9\/team$/, () => jsonResponse({ enabled: true, tasks: [] })],
+  ]);
+  globalThis.fetch = fetchMock;
+  setState(baseState({
+    current: null, team: { enabled: true, tasks: [] }, parentId: "old-parent", currentRole: "work",
+  }));
+  adoptNewSession("s9");
+  await settle();
+  await settle();
+  const st = getState();
+  assert.equal(st.current, "s9");
+  assert.equal(st.parentId, "", "新会话是根会话，不带上一会话的父级");
+  assert.equal(st.currentRole, "", "新会话不是 super/子代理角色");
+  assert.equal(st.team.enabled, true, "adoptNewSession 读取服务端团队投影");
+  assert.equal(st.team.tasks.length, 0);
+  assert.equal(fetchMock.callsTo("/api/sessions/s9/team").length, 1);
 });
 
 test("team: loadTeam 容忍空响应与失败响应", async () => {

@@ -121,6 +121,59 @@ func stepTwoTurns(n int64, _ []byte) (string, *mockToolCall) {
 	return "all done", nil
 }
 
+// A message that creates a new session with Team=true must persist Team mode
+// before the first Prompt builds its toolset, so the very first model request
+// already carries the Team tools and policy.
+func TestHubNewSessionTeamFlag(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	reqs := make(chan string, 4)
+	env := newTestEnv(t, func(n int64, reqBody []byte) (string, *mockToolCall) {
+		reqs <- string(reqBody)
+		return "team done", nil
+	})
+	msg := NewUserMessage("web", "hello team")
+	msg.Team = true
+	content, id, err := env.hub.RunOnce(ctx, msg)
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if content != "team done" {
+		t.Fatalf("content = %q, want %q", content, "team done")
+	}
+	if !env.mgr.Teams().TeamEnabled(id) {
+		t.Fatal("new session created with team=true must have Team mode enabled")
+	}
+	proj, err := env.mgr.Teams().TeamProjection(id)
+	if err != nil || !proj.Enabled {
+		t.Fatalf("team projection = %+v, err = %v", proj, err)
+	}
+	first := <-reqs
+	for _, want := range []string{"team_task_create", "team_task_update", "Agent Teams is available in this session."} {
+		if !strings.Contains(first, want) {
+			t.Fatalf("first model request of a Team new session is missing %q", want)
+		}
+	}
+
+	// Without the flag a new session keeps Team mode off and exposes no Team tools.
+	reqs2 := make(chan string, 4)
+	env2 := newTestEnv(t, func(n int64, reqBody []byte) (string, *mockToolCall) {
+		reqs2 <- string(reqBody)
+		return "plain done", nil
+	})
+	_, id2, err := env2.hub.RunOnce(ctx, NewUserMessage("web", "plain hello"))
+	if err != nil {
+		t.Fatalf("RunOnce plain: %v", err)
+	}
+	if env2.mgr.Teams().TeamEnabled(id2) {
+		t.Fatal("new session without team flag must not enable Team mode")
+	}
+	if strings.Contains(<-reqs2, "team_task_create") {
+		t.Fatal("plain new session request leaked Team tools")
+	}
+}
+
 func TestHubRunOnceCreatesSession(t *testing.T) {
 	env := newTestEnv(t, stepTwoTurns)
 

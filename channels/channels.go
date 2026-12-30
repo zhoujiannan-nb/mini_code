@@ -56,7 +56,12 @@ type Message struct {
 	Thinking        string   `json:"thinking,omitempty"`
 	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
 	WorkerID string `json:"worker_id,omitempty"`
-	Content         string   `json:"content"`
+	// Team asks a newly created session to start with Agent Teams enabled.
+	// It is set by the web UI when the user turns Team mode on before the
+	// first message of a new session; existing sessions toggle it via the
+	// Team API instead.
+	Team    bool   `json:"team,omitempty"`
+	Content string `json:"content"`
 	Compact         bool     `json:"compact,omitempty"`
 	Images          []string `json:"images,omitempty"`
 	Reasoning       string   `json:"reasoning,omitempty"`
@@ -598,6 +603,14 @@ func (h *Hub) resolveSession(m Message) (*session.Session, error) {
 	}
 	if err := h.mgr.MoveToWorker(created.ID(), wid); err != nil {
 		slog.Warn("attach new session to worker failed", "session", created.ID(), "worker", wid, "err", err)
+	}
+	// Team mode chosen in the new-session UI must be persisted before the
+	// session_created event fires so the first Prompt builds its Team tools
+	// and policy reminder from the stored projection.
+	if m.Team {
+		if err := h.mgr.Teams().TeamSetEnabled(created.ID(), true); err != nil {
+			slog.Warn("enable team mode for new session failed", "session", created.ID(), "err", err)
+		}
 	}
 	h.emit(NewStatusMessage(m.ID, created.ID(), m.Channel, StatusSessionCreated, m.SessionKey))
 	return created, nil
