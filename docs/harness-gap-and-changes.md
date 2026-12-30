@@ -202,7 +202,7 @@
 
 ### 9.2 改动
 
-- **显眼的团队开关**：`web/ui/js/components/Composer.js` 在输入区模式菜单右侧新增 `团队协作 开/关` chip（`#btn-team-mode`，`aria-pressed`），主会话与新会话草稿均可直接切换；子会话（`parentId`）与 `super` 会话隐藏，沿用 `setTeamEnabled`（新会话走草稿并在首条消息携带 `team: true`，已有会话走 `POST /api/sessions/{id}/team`）。`web/ui/css/layers.css` 增加 `.chip-btn.team-chip` / `.on` 样式。
+- **合并后的模式与团队菜单**：`web/ui/js/components/Composer.js` 把原来并排的「选择模式」和「团队协作」两个 chip 合并为一个 `模式 · 团队开/关` 入口（`#btn-mode`，显示当前是完整/谨慎模式以及团队开/关，团队开启时整颗高亮），点击弹出统一菜单：上半部分是执行模式（完整模式/谨慎模式，沿用 `#mode-menu .mdm-item`），分隔线下方是团队协作开关（整行可点、`role="switch"`、`aria-checked`，`#btn-team-mode`）；切换团队模式不会关闭菜单，点击菜单外关闭。子会话（`parentId`）与 `super` 会话隐藏团队状态和菜单里的团队分区，只保留执行模式。沿用 `setTeamEnabled`（新会话走草稿并在首条消息携带 `team: true`，已有会话走 `POST /api/sessions/{id}/team`）。`web/ui/css/layers.css` 增加 `.chip-btn.mode-chip`、`.mode-chip-sep`、`.mdm-head`、`.mdm-sep`、`.mdm-team-item`、`.mdm-switch`、`.sr-only` 样式并移除旧 `.team-chip` 样式。
 - **主动团队工作流**：`session/prompt.go` 新增 `teamProactivePolicy`，Team 模式下紧跟 harness 逐字 `teamPolicy` 注入（system head 拆成「团队协作」+「团队主动协作」两个 part；保留 `teamPolicy` part 原文以兼容既有测试）：
   - 多模块/多文件/多个无关 bug/并行调研时，Lead 先用 `team_task_create` 拆分任务（subject/description/write scopes/dependencies），再在同一条 assistant message 中用 `subagent` 按任务并行启动 teammate，给出唯一名字、短描述、任务 id、写范围和回报要求；
   - teammate 读取 revision → claim → 完成 → complete；Lead 负责集成、审查与最终验证；
@@ -222,7 +222,7 @@
 - `session/loop_repeat_test.go`：`TestNoNudgeOnRepeatedWaitAgent`（连续 4 次 `wait_agent` 不触发 repeat/alternate nudge）。
 - `tools/agents_test.go`：后台启动回执收敛断言（`started subagent reviewer`、<=120 字、不含子结果）。
 - `web/team_api_test.go`：`TestChildrenAPIExposesAgentIdentity`（children API 与 `/api/sessions/{id}` 返回 `agent_name`/`agent_description`）。
-- `web/ui/test/team.test.mjs`：输入区团队开关（新会话草稿切换、子会话与 super 隐藏）。
+- `web/ui/test/team.test.mjs`：合并后的模式与团队菜单（未打开菜单不渲染开关、打开后菜单含完整/谨慎两项与团队开关、新会话草稿切换且不请求团队 API、子会话与 super 隐藏团队项）。
 
 ### 9.4 实机验证（隔离 7501，默认模型 DeepSeek-V4.1-Flash）
 

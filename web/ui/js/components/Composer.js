@@ -316,6 +316,11 @@ export function Composer() {
     : "新会话使用的模型(下一条消息生效)") + " · 单击切换模型,双击调整思考强度";
   const modeTitle = (mode === "cautious" ? "当前:谨慎模式(危险操作需审批)" : "当前:完整模式(直接执行)")
     + (current ? "" : "(对新会话生效)");
+  const modeLabel = mode === "cautious" ? "谨慎模式" : "完整模式";
+  const teamTitle = current
+    ? (team.enabled ? "团队协作已开启:点击菜单可关闭(下次代理步骤生效)" : "团队协作已关闭:点击菜单可开启,Lead 会拆分任务并并行委派子代理")
+    : (team.enabled ? "新会话将开启团队协作:点击菜单可关闭" : "新会话可开启团队协作:Lead 拆分任务并并行委派子代理,首条消息生效");
+  const modeButtonTitle = modeTitle + (showTeam ? " · " + teamTitle : "");
 
   const isCmdDraft = value.trimStart().startsWith("@compact");
   return html`<div class="composer">
@@ -357,17 +362,21 @@ export function Composer() {
           </svg>
         </button>
         <span class="mode-menu-wrap">
-          <button class=${"chip-btn" + (modeMenu ? " open" : "")} id="btn-mode" title=${modeTitle}
+          <button class=${"chip-btn mode-chip" + (modeMenu ? " open" : "") + (showTeam && team.enabled ? " team-on" : "")}
+            id="btn-mode" title=${modeButtonTitle} aria-haspopup="true" aria-expanded=${modeMenu ? "true" : "false"}
             onClick=${(e) => { e.stopPropagation(); setModeMenu((v) => !v); }}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
               stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M4 7.2A2.2 2.2 0 0 1 6.2 5h3.4l1.8 2.2H17.8A2.2 2.2 0 0 1 20 9.4v7.4A2.2 2.2 0 0 1 17.8 19H6.2A2.2 2.2 0 0 1 4 16.8V7.2Z" />
               <path d="M4 10.5h16" />
             </svg>
-            选择模式
+            <span id="mode-label">${modeLabel}</span>
+            ${showTeam ? html`<span class="mode-chip-sep" aria-hidden="true"></span>
+              <span id="team-label" class=${"mode-chip-team" + (team.enabled ? " on" : "")}>${team.enabled ? "团队开" : "团队关"}</span>` : null}
             <span class="chev">⌄</span>
           </button>
           ${modeMenu ? html`<div class="mode-menu" id="mode-menu">
+            <div class="mdm-head">执行模式</div>
             <button class=${"mdm-item" + (mode === "full" ? " cur" : "")} onClick=${() => { setModeMenu(false); setModeTo("full"); }}>
               <svg class="mb-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 5.5 13.5H11L10 21l7.5-10.5H12L13 3Z" /></svg>
               <span class="mdm-name">完整模式</span><span class="mdm-sub">直接执行</span>
@@ -378,24 +387,27 @@ export function Composer() {
               <span class="mdm-name">谨慎模式</span><span class="mdm-sub">危险操作需审批</span>
               ${mode === "cautious" ? html`<span class="mdm-tick">✓</span>` : null}
             </button>
+            ${showTeam ? html`<div class="mdm-sep" aria-hidden="true"></div>
+              <div class="mdm-head">团队协作</div>
+              <button class=${"mdm-team-item" + (team.enabled ? " on" : "")} id="btn-team-mode"
+                role="switch" aria-checked=${team.enabled ? "true" : "false"}
+                title=${teamTitle}
+                onClick=${() => setTeamEnabled(!team.enabled)}>
+                <svg class="mb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <circle cx="9" cy="8" r="3" />
+                  <path d="M3.5 19a5.5 5.5 0 0 1 11 0" />
+                  <circle cx="17.5" cy="9" r="2.2" />
+                  <path d="M15.5 19a4.5 4.5 0 0 1 5-4.2" />
+                </svg>
+                <span class="mdm-team-text">
+                  <span class="mdm-name">团队协作</span>
+                  <span class="mdm-team-sub">${team.enabled ? "Lead 拆分任务并并行委派子代理" : "关闭时由单代理串行执行"}</span>
+                </span>
+                <span class="mdm-switch" aria-hidden="true"><i></i></span>
+                <span class="sr-only" id="team-menu-state">${team.enabled ? "已开启" : "已关闭"}</span>
+              </button>` : null}
           </div>` : null}
         </span>
-        ${showTeam ? html`<button class=${"chip-btn team-chip" + (team.enabled ? " on" : "")}
-          id="btn-team-mode" aria-pressed=${team.enabled ? "true" : "false"}
-          title=${current
-            ? (team.enabled ? "团队协作已开启：点击关闭（下次代理步骤生效）" : "团队协作已关闭：点击开启，Lead 会拆分任务并并行委派子代理")
-            : (team.enabled ? "新会话将开启团队协作（点击关闭）" : "新会话将开启团队协作（点击开启），首条消息生效")}
-          onClick=${() => setTeamEnabled(!team.enabled)}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="9" cy="8" r="3" />
-            <path d="M3.5 19a5.5 5.5 0 0 1 11 0" />
-            <circle cx="17.5" cy="9" r="2.2" />
-            <path d="M15.5 19a4.5 4.5 0 0 1 5-4.2" />
-          </svg>
-          团队协作
-          <span id="team-chip-state">${team.enabled ? "开" : "关"}</span>
-        </button>` : null}
         <span class="row-flex"></span>
         <div class="model-menu-wrap">
           <button class="model-inline-btn" id="btn-model" title=${modelTitle} onClick=${onModelClick}>

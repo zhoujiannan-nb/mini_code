@@ -382,37 +382,68 @@ test("team: loadTeam 容忍空响应与失败响应", async () => {
   assert.equal(getState().team.enabled, false);
 });
 
-test("team: 输入区显眼的团队协作开关（新会话草稿切换 / 子会话与 super 隐藏）", async () => {
+test("team: 输入区合并的模式与团队菜单（新会话草稿切换 / 子会话与 super 隐藏团队项）", async () => {
   const fetchMock = makeFetch([]);
   globalThis.fetch = fetchMock;
   document.body.innerHTML = "";
-  setState(baseState({ current: null, parentId: "", currentRole: "build", team: { enabled: false, tasks: [] } }));
+  setState(baseState({
+    current: null, parentId: "", currentRole: "build", mode: "full",
+    team: { enabled: false, tasks: [] },
+  }));
   const root = mount(Composer);
   await settle();
-  const chip = root.querySelector("#btn-team-mode");
-  assert.ok(chip, "新会话输入区应有团队协作开关");
-  assert.equal(root.querySelector("#team-chip-state").textContent, "关");
-  assert.equal(chip.getAttribute("aria-pressed"), "false");
-  chip.click();
+  const trigger = root.querySelector("#btn-mode");
+  assert.ok(trigger, "输入区保留合并后的模式入口");
+  assert.equal(root.querySelector("#mode-label").textContent, "完整模式");
+  assert.equal(root.querySelector("#team-label").textContent, "团队关");
+  assert.equal(root.querySelector("#btn-team-mode"), null, "未打开菜单时不渲染团队开关");
+
+  trigger.click();
+  await settle();
+  const menu = root.querySelector("#mode-menu");
+  assert.ok(menu, "点击合并入口打开菜单");
+  assert.equal(menu.querySelectorAll(".mdm-item").length, 2, "菜单仍含完整/谨慎两个模式选项");
+  const teamSwitch = menu.querySelector("#btn-team-mode");
+  assert.ok(teamSwitch, "根会话菜单内有团队协作开关");
+  assert.equal(teamSwitch.getAttribute("role"), "switch");
+  assert.equal(teamSwitch.getAttribute("aria-checked"), "false");
+  teamSwitch.click();
   await settle();
   assert.equal(getState().team.enabled, true, "点击后新会话草稿开启团队协作");
-  assert.equal(root.querySelector("#team-chip-state").textContent, "开");
-  assert.ok(chip.classList.contains("on"));
+  assert.equal(root.querySelector("#team-label").textContent, "团队开");
+  assert.ok(trigger.classList.contains("team-on"));
+  assert.ok(menu.querySelector("#btn-team-mode").classList.contains("on"));
+  assert.equal(menu.querySelector("#btn-team-mode").getAttribute("aria-checked"), "true");
+  assert.equal(menu.querySelector("#team-menu-state").textContent, "已开启");
   assert.equal(fetchMock.callsTo("/team").length, 0, "新会话没有 session_id 时不请求团队 API");
-  chip.click();
+  menu.querySelector("#btn-team-mode").click();
   await settle();
   assert.equal(getState().team.enabled, false, "再次点击关闭草稿");
-  assert.equal(root.querySelector("#team-chip-state").textContent, "关");
+  assert.equal(root.querySelector("#team-label").textContent, "团队关");
+  assert.equal(menu.querySelector("#btn-team-mode").getAttribute("aria-checked"), "false");
 
   render(null, root);
-  setState(baseState({ current: "s2", parentId: "s1", currentRole: "work", team: { enabled: true, tasks: [] } }));
+  setState(baseState({
+    current: "s2", parentId: "s1", currentRole: "work", mode: "full",
+    team: { enabled: true, tasks: [] },
+  }));
   const childRoot = mount(Composer);
   await settle();
-  assert.equal(childRoot.querySelector("#btn-team-mode"), null, "子会话隐藏团队开关");
+  assert.equal(childRoot.querySelector("#team-label"), null, "子会话入口不显示团队状态");
+  childRoot.querySelector("#btn-mode").click();
+  await settle();
+  assert.ok(childRoot.querySelector("#mode-menu"), "子会话仍可切换执行模式");
+  assert.equal(childRoot.querySelector("#btn-team-mode"), null, "子会话菜单隐藏团队开关");
 
   render(null, childRoot);
-  setState(baseState({ current: "s3", parentId: "", currentRole: "super", team: { enabled: false, tasks: [] } }));
+  setState(baseState({
+    current: "s3", parentId: "", currentRole: "super", mode: "full",
+    team: { enabled: false, tasks: [] },
+  }));
   const superRoot = mount(Composer);
   await settle();
-  assert.equal(superRoot.querySelector("#btn-team-mode"), null, "super 会话隐藏团队开关");
+  assert.equal(superRoot.querySelector("#team-label"), null, "super 会话入口不显示团队状态");
+  superRoot.querySelector("#btn-mode").click();
+  await settle();
+  assert.equal(superRoot.querySelector("#btn-team-mode"), null, "super 会话菜单隐藏团队开关");
 });

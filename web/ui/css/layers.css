@@ -581,10 +581,13 @@ details.ms-step[open] .ms-tag { opacity: 1; }
   font-family: inherit; cursor: pointer;
 }
 .chip-btn:hover { background: var(--hover); color: var(--text); border-color: var(--border2); }
-.chip-btn.team-chip { gap: 5px; }
-.chip-btn.team-chip.on { background: var(--accent-l); border-color: var(--accent-b); color: var(--accent-t); font-weight: 600; }
-.chip-btn.team-chip #team-chip-state { font-size: 11px; padding: 0 5px; border-radius: 999px; background: var(--ghost-bg); color: var(--ghost-fg); }
-.chip-btn.team-chip.on #team-chip-state { background: var(--accent-b); color: #fff; }
+.chip-btn.mode-chip { gap: 6px; white-space: nowrap; }
+.chip-btn.mode-chip.open { background: var(--hover); color: var(--text); }
+.chip-btn.mode-chip.team-on { background: var(--accent-l); border-color: var(--accent-b); color: var(--accent-t); }
+.chip-btn.mode-chip.team-on:hover { background: var(--accent-l); color: var(--accent-t); }
+.mode-chip-sep { width: 1px; height: 13px; background: var(--border2); opacity: .75; margin: 0 1px; }
+.mode-chip-team { font-size: 11.5px; font-weight: 600; color: var(--text3); }
+.mode-chip-team.on { color: var(--accent-t); }
 .model-inline-btn { border: 1px solid transparent; padding: 5px 9px; border-radius: 8px; }
 .model-inline-btn:hover { background: var(--hover); }
 .send-btn {
@@ -896,11 +899,17 @@ header .traj-chip.on .hc-ico, .chat-head .traj-chip.on .hc-ico { stroke: var(--a
 
 .mode-menu-wrap { position: relative; display: inline-flex; }
 .mode-menu {
-  position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 45; min-width: 212px;
+  position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 45; min-width: 248px;
+  max-width: calc(100vw - 32px);
   padding: 5px; background: var(--surface); border: 1px solid var(--border);
   border-radius: 12px; box-shadow: 0 3px 8px var(--sh2), 0 8px 24px var(--sh2);
   animation: ms-fade-in .14s var(--ease) both;
 }
+.mdm-head {
+  padding: 5px 9px 3px; font-size: 10.5px; font-weight: 700;
+  letter-spacing: .05em; color: var(--text3); user-select: none;
+}
+.mdm-sep { height: 1px; margin: 5px 6px; background: var(--border); }
 .mdm-item {
   display: flex; align-items: center; gap: 8px; width: 100%;
   padding: 8px 9px; border: none; border-radius: 8px; cursor: pointer;
@@ -916,6 +925,37 @@ header .traj-chip.on .hc-ico, .chat-head .traj-chip.on .hc-ico { stroke: var(--a
 .mdm-name { font-weight: 600; }
 .mdm-sub { color: var(--text3); font-size: 11.5px; margin-left: 2px; }
 .mdm-tick { margin-left: auto; color: var(--accent); font-weight: 700; }
+.mdm-team-item {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 8px 9px; border: none; border-radius: 8px; cursor: pointer;
+  background: transparent; color: var(--text2); font: inherit; font-size: 12.5px; text-align: left;
+}
+.mdm-team-item:hover { background: var(--hover); color: var(--text); }
+.mdm-team-item.on { background: var(--accent-l); color: var(--accent-t); }
+.mdm-team-item .mb-ico {
+  width: 14px; height: 14px; flex: 0 0 14px;
+  fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+  opacity: .85;
+}
+.mdm-team-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.mdm-team-sub { color: var(--text3); font-size: 11px; line-height: 1.4; }
+.mdm-team-item.on .mdm-team-sub { color: var(--accent-t); opacity: .82; }
+.mdm-switch {
+  position: relative; flex: 0 0 32px; width: 32px; height: 18px;
+  border-radius: 999px; background: var(--border2);
+  transition: background .16s var(--ease);
+}
+.mdm-switch i {
+  position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 2px var(--sh1);
+  transition: transform .16s var(--ease);
+}
+.mdm-team-item.on .mdm-switch { background: var(--accent); }
+.mdm-team-item.on .mdm-switch i { transform: translateX(14px); }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
 
 .token-pill {
   height: 30px; display: inline-flex; align-items: center; gap: 2px;
